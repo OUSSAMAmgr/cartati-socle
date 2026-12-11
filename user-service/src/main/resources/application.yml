@@ -48,3 +48,13 @@ logging:
   pattern:
     # Affiche l'identifiant de corrélation transmis par la Gateway sur chaque ligne
     level: "%5p [%X{correlationId:-}]"
+
+# Jetons JWT RS256 (TokenService). Clé privée : variable JWT_PRIVATE_KEY (PKCS#8, PEM ou base64 sur une ligne),
+# générée par infra/scripts/gen-jwt-key.sh. Vide : clé éphémère (développement, une seule instance).
+cartati:
+  jwt:
+    issuer: ${JWT_ISSUER:cartati-user-service}
+    audience: cartati
+    access-token-ttl: 15m
+    refresh-token-ttl: 8h
+    private-key: ${JWT_PRIVATE_KEY:}

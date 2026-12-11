@@ -1,5 +1,6 @@
 package com.bankati.user.service;
 
+import java.time.Instant;
 import java.util.UUID;
 
 import org.slf4j.Logger;
@@ -19,6 +20,7 @@ import com.bankati.user.exception.DuplicateUserException;
 import com.bankati.user.exception.ForbiddenOperationException;
 import com.bankati.user.exception.UserNotFoundException;
 import com.bankati.user.mapper.UserMapper;
+import com.bankati.user.repository.RefreshTokenRepository;
 import com.bankati.user.repository.UserRepository;
 import com.bankati.user.security.AuthenticatedUser;
 
@@ -27,9 +29,9 @@ import com.bankati.user.security.AuthenticatedUser;
  *
  * Règles de création :
  * <ul>
- *   <li>un ADMIN peut créer des ADMIN, des AGENT et des CLIENT ;</li>
+ *   <li>un ADMIN peut créer tous les profils (ADMIN, AGENT, CLIENT, MERCHANT, TEACHER) ;</li>
  *   <li>un AGENT peut créer uniquement des CLIENT ;</li>
- *   <li>un CLIENT ne peut créer personne (bloqué dans le contrôleur).</li>
+ *   <li>les autres profils ne peuvent créer personne (bloqué dans le contrôleur).</li>
  * </ul>
  */
 @Service
@@ -42,9 +44,12 @@ public class UserService {
     private final PasswordEncoder passwordEncoder;
     private final TemporaryPasswordGenerator passwordGenerator;
     private final UserMapper mapper;
+    private final RefreshTokenRepository refreshTokenRepository;
 
     public UserService(UserRepository userRepository, PasswordEncoder passwordEncoder,
-                       TemporaryPasswordGenerator passwordGenerator, UserMapper mapper) {
+                       TemporaryPasswordGenerator passwordGenerator, UserMapper mapper,
+                       RefreshTokenRepository refreshTokenRepository) {
+        this.refreshTokenRepository = refreshTokenRepository;
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.passwordGenerator = passwordGenerator;
@@ -94,6 +99,8 @@ public class UserService {
         }
         User user = getUser(id);
         user.block();
+        // Plus de nouvel access token : ses sessions s'arrêtent au plus tard à l'expiration du jeton en cours (15 min)
+        refreshTokenRepository.revokeAllForUser(id, Instant.now());
         log.info("Utilisateur bloqué id={} par={}", id, admin.id());
         return mapper.toResponse(user);
     }
@@ -110,7 +117,7 @@ public class UserService {
         boolean allowed = switch (creatorRole) {
             case ADMIN -> true;
             case AGENT -> requestedRole == Role.CLIENT;
-            case CLIENT -> false;
+            case CLIENT, MERCHANT, TEACHER -> false;
         };
         if (!allowed) {
             throw new ForbiddenOperationException(creatorRole == Role.AGENT

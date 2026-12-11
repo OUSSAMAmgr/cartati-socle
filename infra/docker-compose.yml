@@ -105,6 +105,8 @@ services:
       DB_PASSWORD: ${USERS_DB_PASSWORD:?USERS_DB_PASSWORD manquant dans .env}
       ADMIN_PHONE: ${ADMIN_PHONE:-0600000000}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD manquant dans .env}
+      # Clé privée de signature des JWT (la même pour toutes les répliques) : infra/scripts/gen-jwt-key.sh
+      JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY manquant dans .env (infra/scripts/gen-jwt-key.sh)}
     depends_on:
       postgres-users:
         condition: service_healthy

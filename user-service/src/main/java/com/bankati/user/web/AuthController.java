@@ -12,9 +12,11 @@ import org.springframework.web.bind.annotation.RestController;
 import com.bankati.user.dto.ChangePasswordRequest;
 import com.bankati.user.dto.LoginRequest;
 import com.bankati.user.dto.LoginResponse;
+import com.bankati.user.dto.RefreshTokenRequest;
 import com.bankati.user.exception.UnauthenticatedException;
 import com.bankati.user.security.CurrentUserProvider;
 import com.bankati.user.service.AuthService;
+import com.bankati.user.token.TokenService;
 
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -26,15 +28,30 @@ import jakarta.validation.Valid;
 public class AuthController {
 
     private final AuthService authService;
+    private final TokenService tokenService;
 
-    public AuthController(AuthService authService) {
+    public AuthController(AuthService authService, TokenService tokenService) {
         this.authService = authService;
+        this.tokenService = tokenService;
     }
 
     @PostMapping("/login")
-    @Operation(summary = "Vérifier ses identifiants (numéro de téléphone et mot de passe)")
+    @Operation(summary = "Se connecter (numéro de téléphone et mot de passe) : access token JWT + refresh token")
     public LoginResponse login(@Valid @RequestBody LoginRequest request) {
         return authService.login(request);
+    }
+
+    @PostMapping("/refresh")
+    @Operation(summary = "Échanger un refresh token (usage unique) contre une nouvelle paire de jetons")
+    public LoginResponse refresh(@Valid @RequestBody RefreshTokenRequest request) {
+        return tokenService.refresh(request.refreshToken());
+    }
+
+    @PostMapping("/logout")
+    @Operation(summary = "Se déconnecter : révoque le refresh token")
+    public ResponseEntity<Void> logout(@Valid @RequestBody RefreshTokenRequest request) {
+        tokenService.revoke(request.refreshToken());
+        return ResponseEntity.noContent().build();
     }
 
     /**
