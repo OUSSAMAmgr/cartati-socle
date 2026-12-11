@@ -1,0 +1,103 @@
+# cartati-socle : plateforme commune CARTATI
+
+Socle backend commun aux trois équipes (cellule DevOps). Il est issu du socle Bankati fourni.
+
+| Module | Port | Rôle |
+|---|---|---|
+| `discovery-service` | 8761 | Annuaire Eureka : chaque service s'y enregistre |
+| `gateway-service` | 8080 | Point d'entrée unique (Spring Cloud Gateway) : routage `lb://`, identifiant de corrélation |
+| `user-service` | 8081 | Utilisateurs de la banque (ADMIN, AGENT, CLIENT), connexion, blocage après 5 échecs |
+| `contracts/` | – | Contrats OpenAPI des équipes, source de vérité unique (lot L02) |
+| `infra/` | – | Environnement commun Docker Compose, observabilité, e2e, k6 (lot L03) |
+
+## Prérequis
+- Java 21, Maven 3.9+
+- Docker Desktop (pour PostgreSQL)
+- Windows : Git Bash pour les commandes ci-dessous
+
+## Configuration (`.env`)
+```bash
+cp .env.example .env    # puis remplir DB_PASSWORD et ADMIN_PASSWORD
+```
+| Variable | Défaut | Usage |
+|---|---|---|
+| `DB_NAME` | `bankati_users` | base créée par le conteneur PostgreSQL |
+| `DB_USERNAME` | `cardflow` | même défaut dans `docker-compose.yml` et `user-service/application.yml` |
+| `DB_PASSWORD` | (obligatoire) | Compose refuse de démarrer sans (`${DB_PASSWORD:?...}`) |
+| `DB_PORT` | `5432` | port publié sur l'hôte ; à changer si un PostgreSQL local occupe déjà 5432 |
+| `ADMIN_PHONE` / `ADMIN_PASSWORD` | – | administrateur créé au premier démarrage (mot de passe à changer à la 1re connexion) |
+
+`.env` n'est jamais commité (voir `.gitignore`).
+
+> **Piège :** Docker Compose donne priorité aux variables du shell sur `.env`. Si `DB_PASSWORD` existe déjà
+> dans l'environnement Windows, c'est cette valeur que reçoit le conteneur. Vérifier avec `echo $DB_PASSWORD`.
+
+## Lancement en local
+```bash
+# 1. Base de données
+docker compose up -d postgres            # attendre l'état "healthy" : docker compose ps
+
+# 2. Compilation, tests, installation locale (publie aussi cartati-commons à partir du lot L02)
+mvn -q install
+
+# 3. Services, dans cet ordre (un terminal chacun) ; charger d'abord .env : set -a; . ./.env; set +a
+mvn -pl discovery-service spring-boot:run
+mvn -pl user-service spring-boot:run     # Flyway applique les migrations puis crée l'administrateur
+mvn -pl gateway-service spring-boot:run
+```
+Si `DB_PORT` ≠ 5432 : `export DB_URL=jdbc:postgresql://localhost:$DB_PORT/bankati_users`.
+Pour lancer user-service sans Eureka : `export EUREKA_CLIENT_ENABLED=false`.
+
+- Eureka : http://localhost:8761
+- Swagger UI de user-service : http://localhost:8081/swagger-ui.html
+- Santé : http://localhost:8081/actuator/health
+
+## Base de données
+Le schéma est versionné par **Flyway** (`user-service/src/main/resources/db/migration`) et Hibernate est en
+`ddl-auto: validate`. Toute évolution du schéma = un nouveau fichier `V<n>__<description>.sql`, jamais la
+modification d'une migration déjà appliquée. Les tests rejouent les mêmes migrations sur H2 (mode PostgreSQL).
+
+## Parcours de test (via la gateway, port 8080)
+```bash
+GW=http://localhost:8080
+# 1. Première connexion de l'administrateur : passwordChangeRequired=true
+curl -s -X POST $GW/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"phoneNumber":"0600000000","password":"<ADMIN_PASSWORD>"}'
+ADMIN=<userId renvoyé>
+
+# 2. Changement de mot de passe obligatoire
+curl -s -X POST $GW/api/auth/change-password -H "X-User-Id: $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"currentPassword":"<ADMIN_PASSWORD>","newPassword":"Admin-Nouveau-2026"}'
+
+# 3. Création d'un agent (le serveur renvoie un mot de passe provisoire)
+curl -s -X POST $GW/api/users -H "X-User-Id: $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"phoneNumber":"0612345678","firstName":"Sara","lastName":"Alaoui","nationalId":"AB123456","role":"AGENT"}'
+
+# 4. Un agent ne peut créer que des CLIENT : role=AGENT → 403 FORBIDDEN_OPERATION
+
+# 5. Blocage : 5 mauvais mots de passe → les 4 premiers 401 INVALID_CREDENTIALS, le 5e 403 ACCOUNT_BLOCKED
+for i in 1 2 3 4 5; do curl -s -X POST $GW/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"phoneNumber":"0612345678","password":"mauvais"}'; echo; done
+```
+
+## Règles de sécurité de la version 0
+- **`X-User-Id` n'est pas sûr** : l'identité est déclarée par l'appelant et la gateway ne supprime pas cet
+  en-tête. Il suffit de connaître l'UUID d'un admin pour agir en son nom. Le lot L04 le remplace par un
+  JWT RS256 émis par user-service et validé par la gateway et chaque service.
+- Blocage après 5 échecs consécutifs (`failed_login_attempts`, UPDATE atomique, remise à zéro au succès).
+  Numéro inconnu et mauvais mot de passe renvoient la même erreur ; un compte bloqué n'est révélé
+  (`ACCOUNT_BLOCKED`) qu'à la tentative qui le bloque ou avec le bon mot de passe.
+- Aucun mot de passe, CIN ou secret dans les logs ; secrets uniquement dans l'environnement.
+
+## Tests
+```bash
+mvn -q verify
+```
+- `UserServiceTest`, `AuthServiceTest` : unitaires (Mockito).
+- `AuthFlowIntegrationTest` : parcours complet admin → agent → client.
+- `LoginLockoutIntegrationTest` : 5 échecs → blocage, remise à zéro, piège `@Transactional`
+  (le compteur survit à l'exception grâce à `noRollbackFor`), 10 tentatives concurrentes → compteur = 10.
+
+## Workflow Git
+`main` (fin de sprint, tag `sprint-N`) · `develop` (intégration) · une fonctionnalité = une branche
+`feature/CFL-<n>-<slug>` = un commit `CFL-<n> <description>`, fusionnée en `--no-ff` dans `develop`.
