@@ -283,9 +283,11 @@ services:
     labels:
       autoheal: "true"
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 > /dev/null 2>&1"]
-      interval: 15s
-      timeout: 10s
+      # Sonde légère : port du listener interne ouvert. (kafka-broker-api-versions.sh lance une JVM à chaque
+      # sonde : > 10 s sous charge, donc faux « unhealthy » et redémarrages inutiles par autoheal.)
+      test: ["CMD-SHELL", "nc -z localhost 19092"]
+      interval: 10s
+      timeout: 5s
       start_period: 30s
       retries: 5
     deploy:

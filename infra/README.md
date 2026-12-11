@@ -33,7 +33,9 @@ Seul Nginx écoute sur toutes les interfaces ; les autres ports sont liés à `1
 
 ## Choix de robustesse
 - **Healthchecks partout** : sonde Actuator `/actuator/health/readiness` (dans le Dockerfile des services
-  Spring), `pg_isready`, `redis-cli ping`, `kafka-broker-api-versions`, `/-/healthy`, `/api/health`.
+  Spring), `pg_isready`, `redis-cli ping`, port Kafka (`nc -z`), `/-/healthy`, `/api/health`.
+  Une sonde doit rester **légère** : une sonde trop lente (ex. une JVM lancée à chaque fois) produit de faux
+  « unhealthy » et autoheal relance un service sain.
 - **`depends_on: condition: service_healthy`** : user-service attend sa base et Eureka, la gateway attend
   Eureka, Nginx attend la gateway, les services d'équipe attendent Eureka, Kafka et Redis.
 - **`restart: unless-stopped`** relance un conteneur dont le processus **s'arrête** (crash, OOM :
