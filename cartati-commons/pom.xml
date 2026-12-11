@@ -16,7 +16,7 @@
     <description>
         Types et règles partagés par les services des 3 équipes : Money (centimes), TransactionStatus,
         RefusalCode, Luhn, masquage du PAN (code et logs), X-Transaction-Id dans le MDC,
-        BusinessException / ProblemDetail, configuration Jackson stricte. Une seule copie, versionnée.
+        BusinessException / ProblemDetail, configuration Jackson stricte, validation des JWT (Resource Server). Une seule copie, versionnée.
     </description>
 
     <dependencies>
@@ -37,6 +37,11 @@
         <dependency>
             <groupId>com.fasterxml.jackson.datatype</groupId>
             <artifactId>jackson-datatype-jsr310</artifactId>
+        </dependency>
+        <!-- Validation des JWT RS256 (Resource Server) : auto-configurée pour tous les services (CartatiSecurityAutoConfiguration) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-oauth2-resource-server</artifactId>
         </dependency>
         <!-- Convertisseur de masquage des logs -->
         <dependency>
@@ -70,6 +75,11 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-test</artifactId>
             <scope>test</scope>
         </dependency>
     </dependencies>

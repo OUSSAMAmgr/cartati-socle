@@ -1,12 +1,14 @@
 package com.cartati.commons.testapp;
 
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -16,6 +18,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 import com.cartati.commons.error.BusinessException;
 import com.cartati.commons.error.CartatiExceptionHandler;
+import com.cartati.commons.security.CartatiPrincipal;
 import com.cartati.commons.transaction.TransactionStatus;
 import com.cartati.commons.web.TransactionContext;
 
@@ -66,6 +69,24 @@ public class TestApplication {
         @GetMapping("/boom")
         void boom() {
             throw new IllegalStateException("détail technique 4111111111111111");
+        }
+    }
+
+    /** Endpoints protégés (tests de CartatiSecurityAutoConfiguration). */
+    @RestController
+    static class SecuredController {
+
+        @GetMapping("/secure/me")
+        Map<String, Object> me() {
+            CartatiPrincipal principal = CartatiPrincipal.current().orElseThrow();
+            return Map.of("subject", principal.subject(), "roles", principal.roles(),
+                    "service", principal.isService());
+        }
+
+        @GetMapping("/secure/merchant")
+        @PreAuthorize("hasRole('MERCHANT')")
+        String merchantOnly() {
+            return "ok";
         }
     }
 
