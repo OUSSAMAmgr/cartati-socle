@@ -6,7 +6,7 @@ Socle backend commun aux trois équipes (cellule DevOps). Il est issu du socle B
 |---|---|---|
 | `discovery-service` | 8761 | Annuaire Eureka : chaque service s'y enregistre |
 | `gateway-service` | 8080 | Point d'entrée unique (Spring Cloud Gateway) : routage `lb://`, identifiant de corrélation |
-| `user-service` | 8081 | Utilisateurs de la banque (ADMIN, AGENT, CLIENT), connexion, blocage après 5 échecs |
+| `user-service` | 8081 | Utilisateurs (ADMIN, AGENT, CLIENT, MERCHANT, TEACHER), connexion, JWT RS256 + JWKS, blocage après 5 échecs |
 | `cartati-commons` | – | Bibliothèque partagée par les 3 équipes (voir ci-dessous) |
 | `contracts/` | – | Contrats OpenAPI des 4 APIs, source de vérité unique, tag `contracts-vX.Y.Z` (voir `contracts/README.md`) |
 | `infra/` | – | Environnement commun Docker Compose (Nginx + 2 gateways, une base par service, Kafka, Redis, Jaeger, Prometheus, Grafana, autoheal) : voir `infra/README.md` |
@@ -27,6 +27,7 @@ cp .env.example .env    # puis remplir DB_PASSWORD et ADMIN_PASSWORD
 | `DB_PASSWORD` | (obligatoire) | Compose refuse de démarrer sans (`${DB_PASSWORD:?...}`) |
 | `DB_PORT` | `5432` | port publié sur l'hôte ; à changer si un PostgreSQL local occupe déjà 5432 |
 | `ADMIN_PHONE` / `ADMIN_PASSWORD` | – | administrateur créé au premier démarrage (mot de passe à changer à la 1re connexion) |
+| `JWT_PRIVATE_KEY` | (vide : clé éphémère) | clé privée RSA de signature des JWT, une ligne : `infra/scripts/gen-jwt-key.sh` ; **obligatoire** dans `infra/` (toutes les répliques signent avec la même clé) |
 
 `.env` n'est jamais commité (voir `.gitignore`).
 
@@ -95,6 +96,27 @@ curl -s -X POST $GW/api/users -H "X-User-Id: $ADMIN" -H 'Content-Type: applicati
 for i in 1 2 3 4 5; do curl -s -X POST $GW/api/auth/login -H 'Content-Type: application/json' \
   -d '{"phoneNumber":"0612345678","password":"mauvais"}'; echo; done
 ```
+
+## Jetons (JWT RS256)
+`POST /api/auth/login` renvoie `accessToken` (JWT RS256, **15 min**), `refreshToken` (opaque, **8 h**),
+`tokenType=Bearer`, `expiresIn` (s), plus `userId`, `role`, `passwordChangeRequired`.
+
+| Claim | Contenu |
+|---|---|
+| `iss` / `aud` | `cartati-user-service` / `cartati` (vérifiés par la gateway et les services) |
+| `sub` | id (UUID) de l'utilisateur |
+| `roles` | `["MERCHANT"]`… ; **vide** tant que le mot de passe provisoire n'est pas changé |
+| `pwd_change_required` | `true`, présent seulement avec un mot de passe provisoire |
+| `iat`, `exp`, `jti` | émission, expiration, identifiant unique |
+
+- **RS256** : seul user-service a la clé privée (`JWT_PRIVATE_KEY`) ; tout le monde vérifie avec la clé
+  publique de `GET /.well-known/jwks.json` (`kid` = empreinte RFC 7638, cache 5 min). Un service qui vérifie ne
+  peut pas fabriquer de jeton, contrairement à HS256 (secret partagé).
+- **Refresh token** : `POST /api/auth/refresh {"refreshToken":…}` → nouvelle paire ; le jeton présenté est
+  **consommé** (UPDATE atomique, une seule session sort de 10 requêtes simultanées). Rejouer un jeton déjà
+  consommé révoque **toutes** les sessions de l'utilisateur (vol probable). Stocké en base sous forme
+  d'empreinte SHA-256 uniquement. `POST /api/auth/logout` le révoque ; bloquer un compte révoque ses sessions
+  (l'access token en cours expire au plus tard 15 min après).
 
 ## Règles de sécurité de la version 0
 - **`X-User-Id` n'est pas sûr** : l'identité est déclarée par l'appelant et la gateway ne supprime pas cet
