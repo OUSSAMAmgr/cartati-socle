@@ -1,4 +1,6 @@
 server:
+  # Arrêt gracieux : les requêtes en cours se terminent avant l'arrêt du conteneur
+  shutdown: graceful
   port: 8081
 
 spring:
@@ -32,6 +34,11 @@ management:
     web:
       exposure:
         include: health
+  endpoint:
+    health:
+      # /actuator/health/liveness et /actuator/health/readiness (sondes du HEALTHCHECK Docker)
+      probes:
+        enabled: true
 
 logging:
   pattern:
