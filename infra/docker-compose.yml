@@ -1,0 +1,419 @@
+# Environnement d'intégration commun CARTATI (cellule DevOps).
+#   cd cartati-socle/infra && cp .env.example .env   # remplir les mots de passe
+#   docker compose up -d --build && docker compose ps
+# Services des équipes : activés par profil quand leur image existe (voir README) :
+#   COMPOSE_PROFILES=equipe-a,equipe-b,equipe-c docker compose up -d
+# Montée en charge (service sans état uniquement) : docker compose up -d --scale switch-service=2
+name: cartati
+
+# ---------------------------------------------------------------------------------------------
+# Blocs réutilisés (ancres YAML)
+# ---------------------------------------------------------------------------------------------
+x-restart: &restart
+  # Relance après crash ou redémarrage de Docker ; un conteneur « unhealthy » est relancé par autoheal.
+  restart: unless-stopped
+
+x-postgres: &postgres
+  <<: *restart
+  image: postgres:16-alpine
+  networks: [backend]
+  labels:
+    autoheal: "true"
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+    interval: 5s
+    timeout: 3s
+    retries: 10
+  deploy:
+    resources:
+      limits:
+        memory: 256M
+
+# Variables communes à tous les services Spring (socle et équipes)
+x-spring-env: &spring-env
+  EUREKA_URL: http://discovery-service:8761/eureka
+  # Enregistrement par adresse IP : chaque réplique (--scale) est joignable individuellement
+  EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+  SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092
+  SPRING_DATA_REDIS_HOST: redis
+  SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD manquant dans .env}
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+  TZ: UTC
+
+x-spring-service: &spring-service
+  <<: *restart
+  networks: [backend]
+  labels:
+    autoheal: "true"
+  # Le HEALTHCHECK est défini dans le Dockerfile de chaque service (/actuator/health/readiness)
+  deploy:
+    resources:
+      limits:
+        memory: 512M
+
+services:
+  # -------------------------------------------------------------------------------------------
+  # Socle
+  # -------------------------------------------------------------------------------------------
+  discovery-service:
+    <<: *spring-service
+    image: ${REGISTRY:-cartati}/discovery-service:${SOCLE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: discovery-service/Dockerfile
+    environment:
+      TZ: UTC
+    # Publié pour les services lancés sur l'hôte (mvn spring-boot:run) et le tableau de bord Eureka
+    ports: ["127.0.0.1:8761:8761"]
+    networks: [backend, edge]
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  gateway-service:
+    <<: *spring-service
+    image: ${REGISTRY:-cartati}/gateway-service:${SOCLE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: gateway-service/Dockerfile
+    environment:
+      <<: *spring-env
+    # Pas de port publié : on passe toujours par Nginx (8080), qui répartit entre les répliques.
+    depends_on:
+      discovery-service:
+        condition: service_healthy
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          memory: 512M
+
+  user-service:
+    <<: *spring-service
+    image: ${REGISTRY:-cartati}/user-service:${SOCLE_TAG:-latest}
+    build:
+      context: ..
+      dockerfile: user-service/Dockerfile
+    environment:
+      <<: *spring-env
+      DB_URL: jdbc:postgresql://postgres-users:5432/cartati_users
+      DB_USERNAME: cartati
+      DB_PASSWORD: ${USERS_DB_PASSWORD:?USERS_DB_PASSWORD manquant dans .env}
+      ADMIN_PHONE: ${ADMIN_PHONE:-0600000000}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD manquant dans .env}
+    depends_on:
+      postgres-users:
+        condition: service_healthy
+      discovery-service:
+        condition: service_healthy
+
+  # Répartiteur de charge devant les répliques de la gateway (seul point d'entrée HTTP public)
+  nginx:
+    <<: *restart
+    image: nginx:1.28-alpine
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports: ["8080:80"]
+    networks: [backend, edge]
+    labels:
+      autoheal: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/nginx-health > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    depends_on:
+      gateway-service:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
+  # -------------------------------------------------------------------------------------------
+  # Services des équipes (images publiées par leur CI ; build local depuis ../../cartati-equipe-X).
+  # Le contexte nommé « socle » donne accès à cartati-commons pendant le build (COPY --from=socle).
+  # -------------------------------------------------------------------------------------------
+  acquirer-service:
+    <<: *spring-service
+    profiles: [equipe-a]
+    image: ${REGISTRY:-cartati}/acquirer-service:${EQUIPE_A_TAG:-latest}
+    build:
+      context: ../../cartati-equipe-a
+      dockerfile: acquirer-service/Dockerfile
+      additional_contexts:
+        socle: ..
+    environment:
+      <<: *spring-env
+      DB_URL: jdbc:postgresql://postgres-acquirer:5432/cartati_acquirer
+      DB_USERNAME: cartati
+      DB_PASSWORD: ${ACQUIRER_DB_PASSWORD:?ACQUIRER_DB_PASSWORD manquant dans .env}
+    depends_on: &team-deps
+      discovery-service:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  switch-service:
+    <<: *spring-service
+    profiles: [equipe-b]
+    image: ${REGISTRY:-cartati}/switch-service:${EQUIPE_B_TAG:-latest}
+    build:
+      context: ../../cartati-equipe-b
+      dockerfile: switch-service/Dockerfile
+      additional_contexts:
+        socle: ..
+    environment:
+      <<: *spring-env
+      DB_URL: jdbc:postgresql://postgres-switch:5432/cartati_switch
+      DB_USERNAME: cartati
+      DB_PASSWORD: ${SWITCH_DB_PASSWORD:?SWITCH_DB_PASSWORD manquant dans .env}
+    depends_on: *team-deps
+
+  token-service:
+    <<: *spring-service
+    profiles: [equipe-b]
+    image: ${REGISTRY:-cartati}/token-service:${EQUIPE_B_TAG:-latest}
+    build:
+      context: ../../cartati-equipe-b
+      dockerfile: token-service/Dockerfile
+      additional_contexts:
+        socle: ..
+    environment:
+      <<: *spring-env
+      DB_URL: jdbc:postgresql://postgres-token:5432/cartati_token
+      DB_USERNAME: cartati
+      DB_PASSWORD: ${TOKEN_DB_PASSWORD:?TOKEN_DB_PASSWORD manquant dans .env}
+    depends_on: *team-deps
+
+  issuer-service:
+    <<: *spring-service
+    profiles: [equipe-c]
+    image: ${REGISTRY:-cartati}/issuer-service:${EQUIPE_C_TAG:-latest}
+    build:
+      context: ../../cartati-equipe-c
+      dockerfile: issuer-service/Dockerfile
+      additional_contexts:
+        socle: ..
+    environment:
+      <<: *spring-env
+      DB_URL: jdbc:postgresql://postgres-issuer:5432/cartati_issuer
+      DB_USERNAME: cartati
+      DB_PASSWORD: ${ISSUER_DB_PASSWORD:?ISSUER_DB_PASSWORD manquant dans .env}
+    depends_on: *team-deps
+
+  # -------------------------------------------------------------------------------------------
+  # Une base PostgreSQL par service (aucune base partagée entre services)
+  # -------------------------------------------------------------------------------------------
+  postgres-users:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: cartati_users
+      POSTGRES_USER: cartati
+      POSTGRES_PASSWORD: ${USERS_DB_PASSWORD:?USERS_DB_PASSWORD manquant dans .env}
+    volumes: [postgres-users:/var/lib/postgresql/data]
+
+  postgres-acquirer:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: cartati_acquirer
+      POSTGRES_USER: cartati
+      POSTGRES_PASSWORD: ${ACQUIRER_DB_PASSWORD:?ACQUIRER_DB_PASSWORD manquant dans .env}
+    volumes: [postgres-acquirer:/var/lib/postgresql/data]
+
+  postgres-switch:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: cartati_switch
+      POSTGRES_USER: cartati
+      POSTGRES_PASSWORD: ${SWITCH_DB_PASSWORD:?SWITCH_DB_PASSWORD manquant dans .env}
+    volumes: [postgres-switch:/var/lib/postgresql/data]
+
+  postgres-token:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: cartati_token
+      POSTGRES_USER: cartati
+      POSTGRES_PASSWORD: ${TOKEN_DB_PASSWORD:?TOKEN_DB_PASSWORD manquant dans .env}
+    volumes: [postgres-token:/var/lib/postgresql/data]
+
+  postgres-issuer:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: cartati_issuer
+      POSTGRES_USER: cartati
+      POSTGRES_PASSWORD: ${ISSUER_DB_PASSWORD:?ISSUER_DB_PASSWORD manquant dans .env}
+    volumes: [postgres-issuer:/var/lib/postgresql/data]
+
+  # -------------------------------------------------------------------------------------------
+  # Messagerie, cache, observabilité
+  # -------------------------------------------------------------------------------------------
+  kafka:
+    <<: *restart
+    image: apache/kafka:3.9.0
+    # Un seul nœud en mode KRaft (broker + contrôleur, pas de ZooKeeper)
+    environment:
+      CLUSTER_ID: cartati-kraft-cluster-01
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # INTERNAL : conteneurs (kafka:19092) · EXTERNAL : services lancés sur l'hôte (localhost:9092)
+      KAFKA_LISTENERS: INTERNAL://:19092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:19092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Les topics sont déclarés par les services (NewTopic), jamais créés par une faute de frappe
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx384m
+    volumes: [kafka-data:/var/lib/kafka/data]
+    ports: ["127.0.0.1:9092:9092"]
+    networks: [backend, edge]
+    labels:
+      autoheal: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:19092 > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      start_period: 30s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
+  redis:
+    <<: *restart
+    image: redis:7.4-alpine
+    # Mot de passe lu dans l'environnement (jamais écrit dans la commande visible par docker inspect)
+    command: ["sh", "-c", "exec redis-server --requirepass \"$$REDIS_PASSWORD\" --appendonly yes --maxmemory 96mb --maxmemory-policy volatile-lru"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD manquant dans .env}
+    volumes: [redis-data:/data]
+    ports: ["127.0.0.1:6379:6379"]
+    networks: [backend, edge]
+    labels:
+      autoheal: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  jaeger:
+    <<: *restart
+    image: jaegertracing/all-in-one:1.62.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    # 16686 : interface web · 4317/4318 : réception OTLP (gRPC/HTTP) pour les services lancés sur l'hôte
+    ports: ["127.0.0.1:16686:16686", "127.0.0.1:4317:4317", "127.0.0.1:4318:4318"]
+    networks: [backend, edge]
+    labels:
+      autoheal: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:14269/ > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  prometheus:
+    <<: *restart
+    image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    networks: [backend, edge]
+    labels:
+      autoheal: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9090/-/healthy > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  grafana:
+    <<: *restart
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD manquant dans .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    networks: [backend, edge]
+    labels:
+      autoheal: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health > /dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # Docker relance un conteneur qui s'arrête (restart), mais pas un conteneur vivant devenu « unhealthy »
+  # (processus bloqué, pool épuisé...). autoheal surveille les conteneurs étiquetés autoheal=true et les relance.
+  autoheal:
+    image: willfarrell/autoheal:1.2.0
+    restart: always
+    environment:
+      AUTOHEAL_CONTAINER_LABEL: autoheal
+      AUTOHEAL_INTERVAL: 10
+      AUTOHEAL_START_PERIOD: 120
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    network_mode: none
+    deploy:
+      resources:
+        limits:
+          memory: 32M
+
+networks:
+  # Réseau interne sans accès extérieur : bases, services métier, gateway
+  backend:
+    internal: true
+  # Réseau exposé : uniquement les conteneurs qui publient un port sur l'hôte
+  edge: {}
+
+volumes:
+  postgres-users:
+  postgres-acquirer:
+  postgres-switch:
+  postgres-token:
+  postgres-issuer:
+  kafka-data:
+  redis-data:
+  prometheus-data:
+  grafana-data:
