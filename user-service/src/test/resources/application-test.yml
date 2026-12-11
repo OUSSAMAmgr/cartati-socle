@@ -4,8 +4,9 @@ spring:
     username: sa
     password: ""
   jpa:
+    # Mêmes migrations Flyway qu'en production, sur H2 en mode PostgreSQL
     hibernate:
-      ddl-auto: create-drop
+      ddl-auto: validate
 
 eureka:
   client:
