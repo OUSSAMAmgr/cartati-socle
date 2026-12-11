@@ -1,0 +1,765 @@
+openapi: 3.0.3
+info:
+  title: CARTATI Issuer API (équipe C, banque émettrice)
+  version: 1.0.0
+  description: |
+    Banque du porteur : décision d'autorisation, OTP (3D Secure simplifié), reversals, captures,
+    remboursements, boîte SMS simulée.
+
+    **Appelant** : le switch (équipe B) avec un JWT de service, via le réseau interne ; la boîte SMS est
+    lue par l'app porteur (rôle CLIENT) à travers la gateway.
+
+    **Règles communes (toutes les specs CARTATI)**
+    - Montants : entiers en **centimes** (`integer`, `int64`). `12.5` ou `"1250"` sont refusés (400).
+      Devise unique : MAD.
+    - `transactionId` : UUID généré par l'acquéreur (A), transmis **inchangé** jusqu'ici, dans le corps
+      et dans l'en-tête `X-Transaction-Id`.
+    - Idempotence : une même requête (même `transactionId`, ou même `refundId`) reçue deux fois produit
+      **un seul débit** et **la même réponse** (réponse stockée et rejouée, en-tête `Idempotent-Replayed: true`).
+      Même clé avec un corps différent : 409 `IDEMPOTENCY_CONFLICT`.
+    - Dates : ISO 8601 en UTC (`2026-12-11T10:15:30Z`).
+    - PAN : reçu en clair **uniquement ici** (chiffré AES-GCM au repos) ; toute réponse ne contient que le
+      PAN masqué. Jamais de PAN, CVV ni OTP dans les logs.
+    - Erreurs : `application/problem+json` (RFC 7807) avec un `code` stable.
+    - Un refus métier n'est **pas** une erreur HTTP : 200 avec `status: REFUSEE` et `refusalCode`.
+
+    **Budget de timeouts** : Front→A 15 s · A→B 10 s · **B→C 5 s**. L'émetteur doit répondre en moins de
+    5 s (extension `x-timeout-ms`). Passé ce délai, le switch abandonne et publie un **reversal** : C ne doit
+    jamais débiter deux fois et doit accepter un reversal arrivé avant l'autorisation (pierre tombale).
+
+    **Machine à états** (`TransactionStatus`) : EN_ATTENTE → AUTORISEE | REFUSEE | ANNULEE ;
+    AUTORISEE → CAPTUREE | ANNULEE ; CAPTUREE → REMBOURSEE (remboursement total). REFUSEE, ANNULEE et
+    REMBOURSEE sont finaux. Une transition interdite renvoie 409 `TRANSITION_INTERDITE`.
+  contact:
+    name: Équipe C
+servers:
+  - url: http://localhost:8085
+    description: issuer-service en direct (appels du switch sur le réseau interne)
+  - url: http://localhost:8080
+    description: gateway (app porteur)
+security:
+  - bearerAuth: []
+tags:
+  - name: authorizations
+    description: Décision d'autorisation et pose de la provision
+  - name: otp
+    description: 3D Secure simplifié
+  - name: reversals
+    description: Annulation après timeout ou à la demande du commerçant
+  - name: captures
+    description: Débit définitif de la provision
+  - name: refunds
+    description: Remboursements totaux et partiels
+  - name: notifications
+    description: Boîte SMS simulée du porteur
+
+paths:
+  /api/issuer/authorizations:
+    post:
+      tags: [authorizations]
+      operationId: authorize
+      summary: Décider une autorisation et poser la provision
+      description: |
+        Contrôles dans l'ordre : carte connue, non bloquée (`CARTE_BLOQUEE`), non expirée (`CARTE_EXPIREE`),
+        plafonds jour/mois (`PLAFOND_DEPASSE`), solde ou provision (`SOLDE_INSUFFISANT`).
+        La provision est posée par une mise à jour conditionnelle atomique
+        (`available = available - amount WHERE available >= amount`) et inscrite au ledger (HOLD).
+
+        Paiement en ligne (`channel: ECOMMERCE`) : la réponse est `EN_ATTENTE` avec
+        `pendingReason: OTP_REQUIRED` ; un OTP est envoyé dans la boîte SMS simulée. La provision n'est posée
+        qu'après la vérification de l'OTP.
+
+        Si un reversal a déjà été reçu pour ce `transactionId` (pierre tombale), la réponse est `REFUSEE`
+        sans débit. Rôle requis : service (switch). `x-timeout-ms` : budget de réponse.
+      x-timeout-ms: 5000
+      parameters:
+        - $ref: '#/components/parameters/XTransactionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssuerAuthorizationRequest'
+      responses:
+        '200':
+          description: Décision (AUTORISEE, REFUSEE, ou EN_ATTENTE en attente d'OTP). Rejouée telle quelle en cas de doublon.
+          headers:
+            X-Transaction-Id:
+              $ref: '#/components/headers/XTransactionId'
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuerAuthorizationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/issuer/authorizations/{transactionId}:
+    get:
+      tags: [authorizations]
+      operationId: getAuthorization
+      summary: État d'une autorisation chez l'émetteur
+      description: "Permet au switch de connaître la décision réelle après une réponse perdue. Rôle : service."
+      x-timeout-ms: 5000
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+      responses:
+        '200':
+          description: Dernier état connu
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuerAuthorizationResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/issuer/otp/challenge:
+    post:
+      tags: [otp]
+      operationId: sendOtpChallenge
+      summary: (Ré)envoyer un OTP pour une autorisation en attente
+      description: |
+        Génère un nouvel OTP à 6 chiffres (hashé en base, durée de vie 5 min, 3 essais) et le dépose dans la
+        boîte SMS simulée. L'ancien OTP est invalidé. Rôle : service.
+      x-timeout-ms: 5000
+      parameters:
+        - $ref: '#/components/parameters/XTransactionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OtpChallengeRequest'
+      responses:
+        '200':
+          description: OTP envoyé
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OtpChallengeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/issuer/otp/verify:
+    post:
+      tags: [otp]
+      operationId: verifyOtp
+      summary: Vérifier l'OTP et finaliser l'autorisation
+      description: |
+        OTP correct : la provision est posée (mêmes contrôles que l'autorisation) et la réponse est AUTORISEE
+        ou REFUSEE. OTP faux : `EN_ATTENTE` tant qu'il reste des essais (`otpAttemptsLeft`), puis `REFUSEE`
+        avec `OTP_INVALIDE` (3e échec ou OTP expiré). Idempotent : une fois la décision prise, la même réponse
+        est rejouée. Rôle : service.
+      x-timeout-ms: 5000
+      parameters:
+        - $ref: '#/components/parameters/XTransactionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OtpVerifyRequest'
+      responses:
+        '200':
+          description: Décision après OTP
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuerAuthorizationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/issuer/reversals:
+    post:
+      tags: [reversals]
+      operationId: reverse
+      summary: Annuler une autorisation (timeout, réponse perdue, annulation commerçant)
+      description: |
+        Libère la provision (ledger RELEASE) et passe la transaction à ANNULEE. Idempotent.
+        Le même message arrive aussi par Kafka (topic `payment.reversal`) ; ce point d'entrée HTTP sert de
+        voie synchrone (annulation commerçant) et de secours.
+
+        `transactionId` inconnu : une **pierre tombale** est enregistrée (`result: TOMBSTONED`) et une
+        autorisation arrivant ensuite avec cet identifiant sera refusée sans débit.
+        Une transaction CAPTUREE ne peut plus être annulée : 409 `TRANSITION_INTERDITE` (utiliser un remboursement).
+        Rôle : service.
+      x-timeout-ms: 5000
+      parameters:
+        - $ref: '#/components/parameters/XTransactionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReversalRequest'
+      responses:
+        '200':
+          description: Reversal appliqué (ou déjà appliqué)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReversalResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/issuer/captures:
+    post:
+      tags: [captures]
+      operationId: capture
+      summary: Capturer une autorisation (débit définitif)
+      description: |
+        AUTORISEE → CAPTUREE. Le montant capturé est inférieur ou égal au montant autorisé ; le reliquat de
+        provision est libéré. Idempotent sur `transactionId`. Rôle : service.
+      x-timeout-ms: 5000
+      parameters:
+        - $ref: '#/components/parameters/XTransactionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureRequest'
+      responses:
+        '200':
+          description: Transaction capturée
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /api/issuer/refunds:
+    post:
+      tags: [refunds]
+      operationId: refund
+      summary: Rembourser tout ou partie d'une transaction capturée
+      description: |
+        Crédite le compte (ou, pour une carte virtuelle expirée, son compte de financement).
+        La somme des remboursements reste inférieure ou égale au montant capturé (contrôle sous verrou),
+        sinon 422 `REMBOURSEMENT_EXCESSIF`. Remboursement total : CAPTUREE → REMBOURSEE ; partiel : la
+        transaction reste CAPTUREE. Idempotent sur `refundId`. Rôle : service.
+      x-timeout-ms: 5000
+      parameters:
+        - $ref: '#/components/parameters/XTransactionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundRequest'
+      responses:
+        '200':
+          description: Remboursement appliqué (ou rejoué)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefundResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+  /api/issuer/notifications:
+    get:
+      tags: [notifications]
+      operationId: listNotifications
+      summary: Boîte SMS simulée du porteur connecté
+      description: |
+        Messages envoyés au porteur (OTP, alertes de paiement), du plus récent au plus ancien.
+        Rôle : CLIENT (ses propres messages uniquement). Le texte d'un SMS d'OTP contient l'OTP : c'est le
+        seul endroit où il apparaît ; il n'est jamais journalisé.
+      x-timeout-ms: 5000
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page de notifications
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT RS256 émis par user-service (utilisateur ou service).
+
+  parameters:
+    XTransactionId:
+      name: X-Transaction-Id
+      in: header
+      required: true
+      description: Identifiant de bout en bout (UUID généré par A). Égal au `transactionId` du corps ; mis dans le MDC et les traces.
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: "Clé d'idempotence. Égale au `transactionId` (au `refundId` pour un remboursement). Défaut : l'identifiant du corps."
+      schema:
+        type: string
+        format: uuid
+    TransactionIdPath:
+      name: transactionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Page:
+      name: page
+      in: query
+      required: false
+      schema:
+        type: integer
+        format: int32
+        minimum: 0
+        default: 0
+    Size:
+      name: size
+      in: query
+      required: false
+      schema:
+        type: integer
+        format: int32
+        minimum: 1
+        maximum: 100
+        default: 20
+
+  headers:
+    XTransactionId:
+      description: Recopie de l'en-tête reçu
+      schema:
+        type: string
+        format: uuid
+    IdempotentReplayed:
+      description: Présent et vrai quand la réponse est la réponse stockée d'une requête déjà traitée
+      schema:
+        type: boolean
+
+  responses:
+    BadRequest:
+      description: Requête invalide (`VALIDATION_ERROR`, `MALFORMED_REQUEST`, ex. montant décimal)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: JWT absent ou invalide (`UNAUTHENTICATED`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: Rôle insuffisant (`FORBIDDEN_OPERATION`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Carte ou transaction inconnue (`CARTE_INCONNUE`, `TRANSACTION_INCONNUE`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: |
+        `TRANSITION_INTERDITE` (statut incompatible), `IDEMPOTENCY_CONFLICT` (même clé, corps différent),
+        `OTP_NON_ATTENDU` (pas d'OTP en attente pour cette transaction)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unprocessable:
+      description: Règle métier violée (`MONTANT_SUPERIEUR_AUTORISE`, `REMBOURSEMENT_EXCESSIF`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unavailable:
+      description: Base saturée ou dépendance indisponible (`SERVICE_INDISPONIBLE`) ; le switch traduit en `BANQUE_INDISPONIBLE`
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    # ---- Types communs à toutes les specs CARTATI (garder identiques) ----
+    Amount:
+      type: integer
+      format: int64
+      minimum: 1
+      description: Montant en centimes (1250 = 12,50 MAD). Jamais de décimales.
+      example: 1250
+    Currency:
+      type: string
+      enum: [MAD]
+      default: MAD
+      description: Devise ISO 4217 (unique pour l'instant)
+    TransactionId:
+      type: string
+      format: uuid
+      description: Identifiant de bout en bout généré par l'acquéreur (A)
+      example: 3f2a9c1e-7b4d-4e8a-9c21-5d6e7f809a1b
+    TransactionStatus:
+      type: string
+      enum: [EN_ATTENTE, AUTORISEE, REFUSEE, ANNULEE, CAPTUREE, REMBOURSEE]
+      description: |
+        EN_ATTENTE → AUTORISEE | REFUSEE | ANNULEE ; AUTORISEE → CAPTUREE | ANNULEE ; CAPTUREE → REMBOURSEE.
+    RefusalCode:
+      type: string
+      enum: [SOLDE_INSUFFISANT, CARTE_BLOQUEE, CARTE_EXPIREE, PLAFOND_DEPASSE, OTP_INVALIDE, FRAUDE_SUSPECTEE, BANQUE_INDISPONIBLE]
+      description: Présent si et seulement si `status` vaut REFUSEE
+    PendingReason:
+      type: string
+      enum: [OTP_REQUIRED, ISSUER_TIMEOUT]
+      description: |
+        Pourquoi la transaction est EN_ATTENTE : OTP_REQUIRED (le porteur doit saisir l'OTP) ou
+        ISSUER_TIMEOUT (pas de réponse à temps ; un reversal est en cours, jamais AUTORISEE par défaut).
+    Channel:
+      type: string
+      enum: [ECOMMERCE, POS, WALLET]
+      description: ECOMMERCE (boutique en ligne, OTP exigé), POS (terminal), WALLET (QR du portefeuille mobile)
+    MaskedPan:
+      type: string
+      pattern: '^[0-9]{6}\*{3,9}[0-9]{4}$'
+      example: '411111******1111'
+    Pan:
+      type: string
+      pattern: '^[0-9]{13,19}$'
+      description: Numéro de carte complet. Ne transite qu'entre A, B et C (réseau interne). Jamais journalisé.
+      example: '4111111111111111'
+    CardData:
+      type: object
+      required: [pan, expiryMonth, expiryYear]
+      properties:
+        pan:
+          $ref: '#/components/schemas/Pan'
+        expiryMonth:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 12
+        expiryYear:
+          type: integer
+          format: int32
+          minimum: 2000
+          maximum: 2099
+        cvv:
+          type: string
+          pattern: '^[0-9]{3,4}$'
+          description: Obligatoire en ECOMMERCE et POS. Jamais stocké ni journalisé.
+    Problem:
+      type: object
+      description: Erreur RFC 7807 (application/problem+json)
+      required: [status, code]
+      properties:
+        type:
+          type: string
+          example: 'urn:cartati:error:VALIDATION_ERROR'
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          description: Code stable sur lequel s'appuient les autres équipes et le front
+          example: VALIDATION_ERROR
+        timestamp:
+          type: string
+          format: date-time
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        field:
+          type: string
+          description: Champ illisible (MALFORMED_REQUEST)
+        errors:
+          type: object
+          additionalProperties:
+            type: string
+          description: Erreurs de validation par champ (VALIDATION_ERROR)
+
+    # ---- Types propres à l'émetteur ----
+    IssuerAuthorizationRequest:
+      type: object
+      required: [transactionId, amount, channel, merchantId, card, requestedAt]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        channel:
+          $ref: '#/components/schemas/Channel'
+        merchantId:
+          type: string
+          maxLength: 64
+          description: Identifiant du commerçant (règle « un seul commerçant » des cartes virtuelles)
+        merchantName:
+          type: string
+          maxLength: 120
+        merchantCountry:
+          type: string
+          pattern: '^[A-Z]{2}$'
+          description: Pays ISO 3166-1 alpha-2
+        card:
+          $ref: '#/components/schemas/CardData'
+        tokenized:
+          type: boolean
+          default: false
+          description: Vrai si le PAN provient du token-service (paiement WALLET, cryptogramme déjà vérifié par le switch)
+        requestedAt:
+          type: string
+          format: date-time
+    IssuerAuthorizationResponse:
+      type: object
+      required: [transactionId, status, amount, maskedPan, respondedAt]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        refusalCode:
+          $ref: '#/components/schemas/RefusalCode'
+        pendingReason:
+          $ref: '#/components/schemas/PendingReason'
+        authorizationCode:
+          type: string
+          pattern: '^[A-Z0-9]{6}$'
+          description: Présent si AUTORISEE
+        amount:
+          $ref: '#/components/schemas/Amount'
+        maskedPan:
+          $ref: '#/components/schemas/MaskedPan'
+        otpExpiresAt:
+          type: string
+          format: date-time
+          description: Présent si pendingReason = OTP_REQUIRED
+        otpAttemptsLeft:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 3
+        respondedAt:
+          type: string
+          format: date-time
+    OtpChallengeRequest:
+      type: object
+      required: [transactionId]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+    OtpChallengeResponse:
+      type: object
+      required: [transactionId, otpExpiresAt, otpAttemptsLeft]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        otpExpiresAt:
+          type: string
+          format: date-time
+        otpAttemptsLeft:
+          type: integer
+          format: int32
+    OtpVerifyRequest:
+      type: object
+      required: [transactionId, otp]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        otp:
+          type: string
+          pattern: '^[0-9]{6}$'
+          description: Jamais journalisé
+    ReversalReason:
+      type: string
+      enum: [ISSUER_TIMEOUT, LOST_RESPONSE, MERCHANT_CANCEL]
+    ReversalRequest:
+      type: object
+      required: [transactionId, reason, requestedAt]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        reason:
+          $ref: '#/components/schemas/ReversalReason'
+        amount:
+          $ref: '#/components/schemas/Amount'
+        requestedAt:
+          type: string
+          format: date-time
+    ReversalResponse:
+      type: object
+      required: [transactionId, result, status]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        result:
+          type: string
+          enum: [RELEASED, ALREADY_REVERSED, NOTHING_TO_RELEASE, TOMBSTONED]
+          description: |
+            RELEASED : provision libérée ; ALREADY_REVERSED : doublon ; NOTHING_TO_RELEASE : la transaction
+            était REFUSEE ; TOMBSTONED : transaction inconnue, pierre tombale posée.
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        processedAt:
+          type: string
+          format: date-time
+    CaptureRequest:
+      type: object
+      required: [transactionId, amount]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        amount:
+          $ref: '#/components/schemas/Amount'
+    CaptureResponse:
+      type: object
+      required: [transactionId, status, capturedAmount, capturedAt]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        capturedAmount:
+          $ref: '#/components/schemas/Amount'
+        capturedAt:
+          type: string
+          format: date-time
+    RefundRequest:
+      type: object
+      required: [refundId, transactionId, amount]
+      properties:
+        refundId:
+          type: string
+          format: uuid
+          description: Généré par A ; clé d'idempotence du remboursement
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        amount:
+          $ref: '#/components/schemas/Amount'
+    RefundResponse:
+      type: object
+      required: [refundId, transactionId, amount, refundedTotal, status, refundedAt]
+      properties:
+        refundId:
+          type: string
+          format: uuid
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        amount:
+          $ref: '#/components/schemas/Amount'
+        refundedTotal:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Total remboursé sur la transaction, en centimes
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        creditedAccount:
+          type: string
+          enum: [CARD_ACCOUNT, FUNDING_ACCOUNT]
+          description: FUNDING_ACCOUNT si la carte (virtuelle) a expiré entre-temps
+        refundedAt:
+          type: string
+          format: date-time
+    Notification:
+      type: object
+      required: [id, type, message, sentAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [OTP, PAYMENT_ALERT, CARD_EVENT]
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        message:
+          type: string
+        sentAt:
+          type: string
+          format: date-time
+    NotificationPage:
+      type: object
+      required: [content, page, size, totalElements, totalPages]
+      properties:
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/Notification'
+        page:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32

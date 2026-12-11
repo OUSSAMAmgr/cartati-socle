@@ -1,0 +1,17 @@
+# Lint des contrats, depuis la racine du socle : npx @redocly/cli@1 lint contracts/*.yaml
+extends:
+  - recommended
+rules:
+  # Contrats internes au projet, sans licence publiée
+  info-license: off
+  info-license-url: off
+  # Serveurs locaux (dev) volontaires ; l'environnement commun passe par la gateway
+  no-server-example.com: off
+  # Exigences de qualité : chaque opération a un operationId, un résumé et au moins une réponse 4xx
+  operation-4xx-response: error
+  operation-operationId: error
+  operation-summary: error
+  # Le bloc « Types communs » est recopié tel quel dans chaque contrat (contracts/check-common.sh),
+  # même si un contrat n'en utilise pas tous les types.
+  no-unused-components: off
+  tag-description: error

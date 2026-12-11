@@ -1,0 +1,839 @@
+openapi: 3.0.3
+info:
+  title: CARTATI Switch API (équipe B, switch interbancaire)
+  version: 1.0.0
+  description: |
+    Switch interbancaire : routage de chaque demande vers l'émetteur selon le BIN (6 premiers chiffres),
+    journal de toutes les transactions, timeout et reversal automatique, anti-fraude, mode panne.
+
+    **Appelants** : l'acquéreur (équipe A) avec un JWT de service ; la console du switch (ADMIN, TEACHER)
+    à travers la gateway.
+
+    **Règles communes (toutes les specs CARTATI)**
+    - Montants : entiers en **centimes** (`integer`, `int64`). `12.5` ou `"1250"` sont refusés (400).
+      Devise unique : MAD.
+    - `transactionId` : UUID généré par l'acquéreur (A), transmis **inchangé** jusqu'à l'émetteur (C), dans
+      le corps et dans l'en-tête `X-Transaction-Id`. Le switch le recopie tel quel vers C.
+    - Idempotence : une même requête reçue deux fois produit **un seul débit** et **la même réponse**
+      (journal avec contrainte unique sur `transaction_id`, réponse stockée, `Idempotent-Replayed: true`).
+      Même clé avec un corps différent : 409 `IDEMPOTENCY_CONFLICT`.
+    - Dates : ISO 8601 en UTC. PAN masqué dans le journal et les réponses ; jamais de PAN, CVV ni OTP
+      dans les logs.
+    - Erreurs : `application/problem+json` (RFC 7807) avec un `code` stable.
+    - Un refus métier n'est **pas** une erreur HTTP : 200 avec `status: REFUSEE` et `refusalCode`.
+
+    **Budget de timeouts** : Front→A 15 s · **A→B 10 s** · **B→C 5 s** (extension `x-timeout-ms`).
+    - Le switch répond à A en moins de 10 s.
+    - Il attend C au plus 5 s (TimeLimiter + timeouts de connexion et de lecture). Passé ce délai : réponse
+      `EN_ATTENTE` / `pendingReason: ISSUER_TIMEOUT` et **reversal** publié (outbox + Kafka `payment.reversal`).
+      Jamais de second débit, jamais AUTORISEE par défaut. Le statut final est consultable par
+      `GET /api/switch/transactions/{transactionId}` et publié sur Kafka `payment.status`.
+    - Émetteur en panne (circuit ouvert) : réponse immédiate `REFUSEE` / `BANQUE_INDISPONIBLE`.
+
+    **Machine à états** (`TransactionStatus`) : EN_ATTENTE → AUTORISEE | REFUSEE | ANNULEE ;
+    AUTORISEE → CAPTUREE | ANNULEE ; CAPTUREE → REMBOURSEE (remboursement total). REFUSEE, ANNULEE et
+    REMBOURSEE sont finaux. Une transition interdite renvoie 409 `TRANSITION_INTERDITE`.
+  contact:
+    name: Équipe B
+servers:
+  - url: http://localhost:8083
+    description: switch-service en direct (appels de l'acquéreur sur le réseau interne)
+  - url: http://localhost:8080
+    description: gateway (console du switch)
+security:
+  - bearerAuth: []
+tags:
+  - name: authorizations
+    description: Routage BIN et transmission à l'émetteur
+  - name: transactions
+    description: Journal des transactions
+  - name: captures
+    description: Capture des autorisations
+  - name: refunds
+    description: Remboursements
+  - name: admin
+    description: Mode panne (enseignant)
+
+paths:
+  /api/switch/authorizations:
+    post:
+      tags: [authorizations]
+      operationId: authorize
+      summary: Router une demande d'autorisation vers l'émetteur
+      description: |
+        1. Journalise la demande (EN_ATTENTE, PAN masqué) ; doublon → réponse stockée rejouée.
+        2. Paiement WALLET : détokenise via le token-service (cryptogramme à usage unique, ATC croissant) ;
+           cryptogramme rejoué ou invalide → `REFUSEE` / `FRAUDE_SUSPECTEE`, sans appel à l'émetteur.
+        3. Anti-fraude (vélocité, montant inhabituel, pays incohérent) → `REFUSEE` / `FRAUDE_SUSPECTEE`.
+        4. Routage par BIN ; BIN inconnu → 422 `BIN_INCONNU`.
+        5. Appel de l'émetteur (5 s max, circuit breaker et bulkhead par émetteur).
+
+        Rôle : service (acquéreur).
+      x-timeout-ms: 10000
+      parameters:
+        - $ref: '#/components/parameters/XTransactionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthorizationRequest'
+      responses:
+        '200':
+          description: |
+            Décision : AUTORISEE, REFUSEE (avec `refusalCode`), ou EN_ATTENTE (`pendingReason` OTP_REQUIRED
+            ou ISSUER_TIMEOUT). Rejouée telle quelle en cas de doublon.
+          headers:
+            X-Transaction-Id:
+              $ref: '#/components/headers/XTransactionId'
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/switch/authorizations/{transactionId}/otp:
+    post:
+      tags: [authorizations]
+      operationId: submitOtp
+      summary: Transmettre l'OTP saisi par le porteur à l'émetteur
+      description: |
+        Relaie `POST /api/issuer/otp/verify` à l'émetteur de la transaction et met à jour le journal.
+        Rôle : service (acquéreur).
+      x-timeout-ms: 10000
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+        - $ref: '#/components/parameters/XTransactionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OtpSubmission'
+      responses:
+        '200':
+          description: Décision après OTP (EN_ATTENTE s'il reste des essais)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/switch/authorizations/{transactionId}/cancel:
+    post:
+      tags: [authorizations]
+      operationId: cancelAuthorization
+      summary: Annuler une autorisation non capturée (annulation commerçant)
+      description: |
+        AUTORISEE → ANNULEE : envoie un reversal `MERCHANT_CANCEL` à l'émetteur, qui libère la provision.
+        Idempotent. Rôle : service (acquéreur).
+      x-timeout-ms: 10000
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+        - $ref: '#/components/parameters/XTransactionId'
+      responses:
+        '200':
+          description: Transaction annulée (ou déjà annulée)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/switch/transactions/{transactionId}:
+    get:
+      tags: [transactions]
+      operationId: getTransaction
+      summary: État d'une transaction dans le journal du switch
+      description: |
+        Utilisé par l'acquéreur pour sortir une transaction de l'état EN_ATTENTE (interrogation périodique),
+        et par la console. Rôles : service (acquéreur), ADMIN, TEACHER.
+      x-timeout-ms: 2000
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+      responses:
+        '200':
+          description: Entrée du journal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/switch/transactions:
+    get:
+      tags: [transactions]
+      operationId: listTransactions
+      summary: Rechercher dans le journal (console du switch)
+      description: "Liste paginée, triée par date décroissante. Rôles : ADMIN, TEACHER."
+      x-timeout-ms: 2000
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/TransactionStatus'
+        - name: issuerId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: false
+          description: Début (inclus), ISO 8601 UTC
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: Fin (exclue), ISO 8601 UTC
+          schema:
+            type: string
+            format: date-time
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page du journal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/switch/captures:
+    post:
+      tags: [captures]
+      operationId: capture
+      summary: Capturer une autorisation
+      description: "Relaie `POST /api/issuer/captures`. AUTORISEE → CAPTUREE. Idempotent. Rôle : service (acquéreur)."
+      x-timeout-ms: 10000
+      parameters:
+        - $ref: '#/components/parameters/XTransactionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureRequest'
+      responses:
+        '200':
+          description: Transaction capturée
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/switch/refunds:
+    post:
+      tags: [refunds]
+      operationId: refund
+      summary: Rembourser tout ou partie d'une transaction capturée
+      description: |
+        Relaie `POST /api/issuer/refunds`. Idempotent sur `refundId`. Somme des remboursements ≤ montant
+        capturé, sinon 422 `REMBOURSEMENT_EXCESSIF`. Rôle : service (acquéreur).
+      x-timeout-ms: 10000
+      parameters:
+        - $ref: '#/components/parameters/XTransactionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundRequest'
+      responses:
+        '200':
+          description: Remboursement appliqué (ou rejoué)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefundResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/switch/admin/fault-mode:
+    get:
+      tags: [admin]
+      operationId: getFaultModes
+      summary: Pannes actives
+      description: "Rôles : TEACHER, ADMIN."
+      parameters: []
+      responses:
+        '200':
+          description: Liste des pannes actives (vide si aucune)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/FaultMode'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [admin]
+      operationId: setFaultMode
+      summary: Injecter une panne vers un émetteur
+      description: |
+        Réservé au rôle **TEACHER** (403 pour tout autre rôle). Remplace la panne active de l'émetteur visé.
+        - `SLOW_BANK` : ajoute `delayMs` avant l'appel à l'émetteur (au-delà de 5 s : timeout puis reversal) ;
+        - `BANK_DOWN` : l'émetteur ne répond plus (le circuit s'ouvre, `BANQUE_INDISPONIBLE`) ;
+        - `LOST_RESPONSE` : l'émetteur traite la demande mais sa réponse est perdue (EN_ATTENTE puis reversal) ;
+        - `DUPLICATE_MESSAGE` : chaque demande est envoyée deux fois à l'émetteur (qui doit débiter une seule fois) ;
+        - `NONE` : retour à la normale.
+      x-timeout-ms: 2000
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FaultModeRequest'
+      responses:
+        '200':
+          description: Panne appliquée
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FaultMode'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    delete:
+      tags: [admin]
+      operationId: clearFaultModes
+      summary: Lever toutes les pannes
+      description: "Rôle : TEACHER."
+      responses:
+        '204':
+          description: Toutes les pannes sont levées
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT RS256 émis par user-service (utilisateur ou service).
+
+  parameters:
+    XTransactionId:
+      name: X-Transaction-Id
+      in: header
+      required: true
+      description: Identifiant de bout en bout (UUID généré par A). Égal au `transactionId` du corps ; mis dans le MDC et les traces.
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: "Clé d'idempotence. Égale au `transactionId` (au `refundId` pour un remboursement). Défaut : l'identifiant du corps."
+      schema:
+        type: string
+        format: uuid
+    TransactionIdPath:
+      name: transactionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Page:
+      name: page
+      in: query
+      required: false
+      schema:
+        type: integer
+        format: int32
+        minimum: 0
+        default: 0
+    Size:
+      name: size
+      in: query
+      required: false
+      schema:
+        type: integer
+        format: int32
+        minimum: 1
+        maximum: 100
+        default: 20
+
+  headers:
+    XTransactionId:
+      description: Recopie de l'en-tête reçu
+      schema:
+        type: string
+        format: uuid
+    IdempotentReplayed:
+      description: Présent et vrai quand la réponse est la réponse stockée d'une requête déjà traitée
+      schema:
+        type: boolean
+
+  responses:
+    BadRequest:
+      description: Requête invalide (`VALIDATION_ERROR`, `MALFORMED_REQUEST`, ex. montant décimal)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: JWT absent ou invalide (`UNAUTHENTICATED`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: Rôle insuffisant (`FORBIDDEN_OPERATION`), ex. mode panne hors rôle TEACHER
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Transaction absente du journal (`TRANSACTION_INCONNUE`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: "`TRANSITION_INTERDITE` (statut incompatible) ou `IDEMPOTENCY_CONFLICT` (même clé, corps différent)"
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unprocessable:
+      description: Règle métier violée (`BIN_INCONNU`, `MONTANT_SUPERIEUR_AUTORISE`, `REMBOURSEMENT_EXCESSIF`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    TooManyRequests:
+      description: Limite de débit atteinte (`RATE_LIMITED`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unavailable:
+      description: Émetteur indisponible pour une opération hors autorisation (`BANQUE_INDISPONIBLE`) ; à rejouer plus tard
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    # ---- Types communs à toutes les specs CARTATI (garder identiques) ----
+    Amount:
+      type: integer
+      format: int64
+      minimum: 1
+      description: Montant en centimes (1250 = 12,50 MAD). Jamais de décimales.
+      example: 1250
+    Currency:
+      type: string
+      enum: [MAD]
+      default: MAD
+      description: Devise ISO 4217 (unique pour l'instant)
+    TransactionId:
+      type: string
+      format: uuid
+      description: Identifiant de bout en bout généré par l'acquéreur (A)
+      example: 3f2a9c1e-7b4d-4e8a-9c21-5d6e7f809a1b
+    TransactionStatus:
+      type: string
+      enum: [EN_ATTENTE, AUTORISEE, REFUSEE, ANNULEE, CAPTUREE, REMBOURSEE]
+      description: |
+        EN_ATTENTE → AUTORISEE | REFUSEE | ANNULEE ; AUTORISEE → CAPTUREE | ANNULEE ; CAPTUREE → REMBOURSEE.
+    RefusalCode:
+      type: string
+      enum: [SOLDE_INSUFFISANT, CARTE_BLOQUEE, CARTE_EXPIREE, PLAFOND_DEPASSE, OTP_INVALIDE, FRAUDE_SUSPECTEE, BANQUE_INDISPONIBLE]
+      description: Présent si et seulement si `status` vaut REFUSEE
+    PendingReason:
+      type: string
+      enum: [OTP_REQUIRED, ISSUER_TIMEOUT]
+      description: |
+        Pourquoi la transaction est EN_ATTENTE : OTP_REQUIRED (le porteur doit saisir l'OTP) ou
+        ISSUER_TIMEOUT (pas de réponse à temps ; un reversal est en cours, jamais AUTORISEE par défaut).
+    Channel:
+      type: string
+      enum: [ECOMMERCE, POS, WALLET]
+      description: ECOMMERCE (boutique en ligne, OTP exigé), POS (terminal), WALLET (QR du portefeuille mobile)
+    MaskedPan:
+      type: string
+      pattern: '^[0-9]{6}\*{3,9}[0-9]{4}$'
+      example: '411111******1111'
+    Pan:
+      type: string
+      pattern: '^[0-9]{13,19}$'
+      description: Numéro de carte complet. Ne transite qu'entre A, B et C (réseau interne). Jamais journalisé.
+      example: '4111111111111111'
+    CardData:
+      type: object
+      required: [pan, expiryMonth, expiryYear]
+      properties:
+        pan:
+          $ref: '#/components/schemas/Pan'
+        expiryMonth:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 12
+        expiryYear:
+          type: integer
+          format: int32
+          minimum: 2000
+          maximum: 2099
+        cvv:
+          type: string
+          pattern: '^[0-9]{3,4}$'
+          description: Obligatoire en ECOMMERCE et POS. Jamais stocké ni journalisé.
+    Problem:
+      type: object
+      description: Erreur RFC 7807 (application/problem+json)
+      required: [status, code]
+      properties:
+        type:
+          type: string
+          example: 'urn:cartati:error:VALIDATION_ERROR'
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          description: Code stable sur lequel s'appuient les autres équipes et le front
+          example: VALIDATION_ERROR
+        timestamp:
+          type: string
+          format: date-time
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        field:
+          type: string
+          description: Champ illisible (MALFORMED_REQUEST)
+        errors:
+          type: object
+          additionalProperties:
+            type: string
+          description: Erreurs de validation par champ (VALIDATION_ERROR)
+
+    # ---- Types propres au switch ----
+    WalletData:
+      type: object
+      required: [token, cryptogram, atc]
+      description: Données lues dans le QR code du portefeuille mobile (le vrai PAN n'est jamais sur le téléphone)
+      properties:
+        token:
+          type: string
+          pattern: '^[0-9]{16}$'
+          description: Token de paiement (numéro de substitution)
+        cryptogram:
+          type: string
+          minLength: 16
+          maxLength: 128
+          description: Cryptogramme à usage unique émis par le token-service (valable 60 s)
+        atc:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Application Transaction Counter, strictement croissant par token
+    AuthorizationRequest:
+      type: object
+      required: [transactionId, merchantId, amount, channel, requestedAt]
+      description: Exactement un de `card` (ECOMMERCE, POS) ou `wallet` (WALLET) est présent.
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        acquirerId:
+          type: string
+          maxLength: 32
+          description: Banque acquéreur (ex. BANK_A)
+        merchantId:
+          type: string
+          maxLength: 64
+        merchantName:
+          type: string
+          maxLength: 120
+        merchantCountry:
+          type: string
+          pattern: '^[A-Z]{2}$'
+          description: Pays du commerçant ISO 3166-1 alpha-2 (règle anti-fraude « pays incohérent »)
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        channel:
+          $ref: '#/components/schemas/Channel'
+        card:
+          $ref: '#/components/schemas/CardData'
+        wallet:
+          $ref: '#/components/schemas/WalletData'
+        requestedAt:
+          type: string
+          format: date-time
+    AuthorizationResponse:
+      type: object
+      required: [transactionId, status, amount, respondedAt]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        refusalCode:
+          $ref: '#/components/schemas/RefusalCode'
+        pendingReason:
+          $ref: '#/components/schemas/PendingReason'
+        authorizationCode:
+          type: string
+          pattern: '^[A-Z0-9]{6}$'
+        issuerId:
+          type: string
+          description: Émetteur choisi par le routage BIN
+        amount:
+          $ref: '#/components/schemas/Amount'
+        maskedPan:
+          $ref: '#/components/schemas/MaskedPan'
+        otpExpiresAt:
+          type: string
+          format: date-time
+        otpAttemptsLeft:
+          type: integer
+          format: int32
+        respondedAt:
+          type: string
+          format: date-time
+    OtpSubmission:
+      type: object
+      required: [otp]
+      properties:
+        otp:
+          type: string
+          pattern: '^[0-9]{6}$'
+          description: Jamais journalisé
+    TransactionView:
+      type: object
+      required: [transactionId, status, amount, channel, createdAt, updatedAt]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        refusalCode:
+          $ref: '#/components/schemas/RefusalCode'
+        pendingReason:
+          $ref: '#/components/schemas/PendingReason'
+        authorizationCode:
+          type: string
+        acquirerId:
+          type: string
+        issuerId:
+          type: string
+        merchantId:
+          type: string
+        channel:
+          $ref: '#/components/schemas/Channel'
+        amount:
+          $ref: '#/components/schemas/Amount'
+        capturedAmount:
+          type: integer
+          format: int64
+          minimum: 0
+        refundedAmount:
+          type: integer
+          format: int64
+          minimum: 0
+        currency:
+          $ref: '#/components/schemas/Currency'
+        maskedPan:
+          $ref: '#/components/schemas/MaskedPan'
+        reversalStatus:
+          type: string
+          enum: [NONE, PENDING, ACKNOWLEDGED]
+          description: Avancement du reversal (outbox → Kafka → accusé de l'émetteur)
+        issuerLatencyMs:
+          type: integer
+          format: int64
+          minimum: 0
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    TransactionPage:
+      type: object
+      required: [content, page, size, totalElements, totalPages]
+      properties:
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/TransactionView'
+        page:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+    CaptureRequest:
+      type: object
+      required: [transactionId, amount]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        amount:
+          $ref: '#/components/schemas/Amount'
+    RefundRequest:
+      type: object
+      required: [refundId, transactionId, amount]
+      properties:
+        refundId:
+          type: string
+          format: uuid
+          description: Généré par A ; clé d'idempotence du remboursement
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        amount:
+          $ref: '#/components/schemas/Amount'
+    RefundResponse:
+      type: object
+      required: [refundId, transactionId, amount, refundedTotal, status, refundedAt]
+      properties:
+        refundId:
+          type: string
+          format: uuid
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        amount:
+          $ref: '#/components/schemas/Amount'
+        refundedTotal:
+          type: integer
+          format: int64
+          minimum: 0
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        refundedAt:
+          type: string
+          format: date-time
+    FaultType:
+      type: string
+      enum: [NONE, SLOW_BANK, BANK_DOWN, LOST_RESPONSE, DUPLICATE_MESSAGE]
+    FaultModeRequest:
+      type: object
+      required: [issuerId, mode]
+      properties:
+        issuerId:
+          type: string
+          description: Émetteur visé, ou `ALL` pour tous
+          example: BANK_C
+        mode:
+          $ref: '#/components/schemas/FaultType'
+        delayMs:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 60000
+          description: Obligatoire pour SLOW_BANK
+        durationSeconds:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 3600
+          description: Levée automatique après ce délai (sans limite si absent)
+    FaultMode:
+      type: object
+      required: [issuerId, mode, activatedAt]
+      properties:
+        issuerId:
+          type: string
+        mode:
+          $ref: '#/components/schemas/FaultType'
+        delayMs:
+          type: integer
+          format: int32
+        activatedAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        activatedBy:
+          type: string
+          description: Identifiant de l'enseignant
