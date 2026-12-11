@@ -1,0 +1,75 @@
+package com.cartati.commons.testapp;
+
+import java.time.Instant;
+import java.util.UUID;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+import com.cartati.commons.error.BusinessException;
+import com.cartati.commons.error.CartatiExceptionHandler;
+import com.cartati.commons.transaction.TransactionStatus;
+import com.cartati.commons.web.TransactionContext;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+
+/** Application minimale qui utilise cartati-commons comme le ferait un service d'équipe. */
+@SpringBootApplication
+public class TestApplication {
+
+    public record PaymentRequest(@NotNull UUID transactionId, @NotNull @Positive Long amount) {
+    }
+
+    public record PaymentResponse(UUID transactionId, long amount, TransactionStatus status, Instant createdAt,
+                                  String mdcTransactionId) {
+    }
+
+    static class CardBlockedException extends BusinessException {
+        CardBlockedException() {
+            super("CARTE_BLOQUEE", HttpStatus.UNPROCESSABLE_ENTITY, "Carte bloquée");
+        }
+    }
+
+    @RestController
+    static class TestController {
+
+        private static final Logger log = LoggerFactory.getLogger(TestController.class);
+
+        @PostMapping("/payments")
+        PaymentResponse pay(@Valid @RequestBody PaymentRequest request) {
+            log.info("Paiement reçu pan={} cvv={}", "4111111111111111", "123");
+            return new PaymentResponse(request.transactionId(), request.amount(), TransactionStatus.EN_ATTENTE,
+                    Instant.parse("2026-12-11T10:15:30Z"),
+                    TransactionContext.current().map(UUID::toString).orElse(null));
+        }
+
+        @GetMapping("/blocked")
+        void blocked() {
+            throw new CardBlockedException();
+        }
+
+        @GetMapping("/transition/{from}/{to}")
+        TransactionStatus transition(@PathVariable TransactionStatus from, @PathVariable TransactionStatus to) {
+            return from.transitionTo(to);
+        }
+
+        @GetMapping("/boom")
+        void boom() {
+            throw new IllegalStateException("détail technique 4111111111111111");
+        }
+    }
+
+    @RestControllerAdvice
+    static class GlobalExceptionHandler extends CartatiExceptionHandler {
+    }
+}
