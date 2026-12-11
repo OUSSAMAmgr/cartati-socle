@@ -82,6 +82,22 @@ class UserServiceTest {
     }
 
     @Test
+    void agent_cannot_create_an_agent() {
+        assertThatThrownBy(() -> userService.createUser(request("0633333334", Role.AGENT), agent))
+                .isInstanceOf(ForbiddenOperationException.class)
+                .hasMessageContaining("que des clients");
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void client_cannot_create_anyone() {
+        AuthenticatedUser client = new AuthenticatedUser(UUID.randomUUID(), Role.CLIENT);
+        assertThatThrownBy(() -> userService.createUser(request("0633333335", Role.CLIENT), client))
+                .isInstanceOf(ForbiddenOperationException.class);
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
     void creation_is_refused_when_phone_number_already_exists() {
         when(userRepository.existsByPhoneNumber("0644444444")).thenReturn(true);
 
