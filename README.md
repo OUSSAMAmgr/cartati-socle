@@ -7,6 +7,7 @@ Socle backend commun aux trois équipes (cellule DevOps). Il est issu du socle B
 | `discovery-service` | 8761 | Annuaire Eureka : chaque service s'y enregistre |
 | `gateway-service` | 8080 | Point d'entrée unique (Spring Cloud Gateway) : routage `lb://`, identifiant de corrélation |
 | `user-service` | 8081 | Utilisateurs de la banque (ADMIN, AGENT, CLIENT), connexion, blocage après 5 échecs |
+| `cartati-commons` | – | Bibliothèque partagée par les 3 équipes (voir ci-dessous) |
 | `contracts/` | – | Contrats OpenAPI des équipes, source de vérité unique (lot L02) |
 | `infra/` | – | Environnement commun Docker Compose, observabilité, e2e, k6 (lot L03) |
 
@@ -89,10 +90,32 @@ for i in 1 2 3 4 5; do curl -s -X POST $GW/api/auth/login -H 'Content-Type: appl
   (`ACCOUNT_BLOCKED`) qu'à la tentative qui le bloque ou avec le bon mot de passe.
 - Aucun mot de passe, CIN ou secret dans les logs ; secrets uniquement dans l'environnement.
 
+## cartati-commons (bibliothèque partagée)
+Publiée par `mvn install` (dépôt Maven local), puis par la CI (GitHub Packages). Les équipes la déclarent
+avec `com.cardflow:cartati-commons:${cartati-commons.version}` ; il n'en existe qu'une copie.
+
+| Élément | Rôle |
+|---|---|
+| `money.Money` | `BigDecimal` à 2 décimales ; `ofCents(long)` / `toCents()` ; refuse 12.345 (jamais d'arrondi silencieux) |
+| `transaction.TransactionStatus` | Machine à états : `canTransitionTo`, `transitionTo` (409 `TRANSITION_INTERDITE`) |
+| `transaction.RefusalCode` | Les 7 codes de refus communs |
+| `card.Luhn`, `card.PanMasker` | Clé de Luhn ; masquage `411111******1111`, BIN, 4 derniers chiffres |
+| `logging.PanMaskingConverter` | `%mask(...)` Logback : PAN 13-19 chiffres et champs `cvv`/`otp`/`pin`/`password` masqués |
+| `logback-spring.xml` (fourni) | Tout service qui dépend de commons masque ses logs sans config ; horodatage UTC, `tx=` et `corr=` |
+| `web.TransactionIdFilter` | `X-Transaction-Id` (UUID) → MDC `transactionId` + en-tête de réponse (auto-configuré) |
+| `web.TransactionIdPropagationInterceptor` | À poser sur les `RestClient` : MDC → `X-Transaction-Id` sortant |
+| `error.BusinessException`, `CartatiExceptionHandler` | Base des erreurs ; ProblemDetail avec `code`, `timestamp`, `transactionId` |
+| `config.CartatiJackson` | Auto-configuré : `12.5` ou `"1250"` vers un `long` → 400, `null` ≠ 0, dates ISO 8601 UTC |
+
+Côté service : `@RestControllerAdvice class GlobalExceptionHandler extends CartatiExceptionHandler {}`,
+montants en `Long` + `@NotNull @Positive` dans les DTO.
+
 ## Tests
 ```bash
 mvn -q verify
 ```
+- `cartati-commons` : tests unitaires (Money, machine à états, Luhn, masquage) et
+  `CartatiCommonsAutoConfigurationTest` (montant `12.5` → 400, `X-Transaction-Id` → MDC, logs sans PAN ni CVV).
 - `UserServiceTest`, `AuthServiceTest` : unitaires (Mockito).
 - `AuthFlowIntegrationTest` : parcours complet admin → agent → client.
 - `LoginLockoutIntegrationTest` : 5 échecs → blocage, remise à zéro, piège `@Transactional`
