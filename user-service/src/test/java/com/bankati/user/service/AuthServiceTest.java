@@ -29,6 +29,7 @@ import com.bankati.user.dto.LoginResponse;
 import com.bankati.user.exception.AccountBlockedException;
 import com.bankati.user.exception.InvalidCredentialsException;
 import com.bankati.user.repository.UserRepository;
+import com.bankati.user.token.TokenService;
 
 @ExtendWith(MockitoExtension.class)
 class AuthServiceTest {
@@ -39,6 +40,8 @@ class AuthServiceTest {
     private UserRepository userRepository;
     @Mock
     private PasswordEncoder passwordEncoder;
+    @Mock
+    private TokenService tokenService;
 
     private AuthService authService;
     private User user;
@@ -46,7 +49,7 @@ class AuthServiceTest {
 
     @BeforeEach
     void setUp() {
-        authService = new AuthService(userRepository, passwordEncoder);
+        authService = new AuthService(userRepository, passwordEncoder, tokenService);
         user = User.create(PHONE, "Sara", "Alaoui", null, "AB123456", Role.CLIENT, "hash", null);
         ReflectionTestUtils.setField(user, "id", userId);
     }
@@ -86,10 +89,12 @@ class AuthServiceTest {
         ReflectionTestUtils.setField(user, "failedLoginAttempts", 3);
         when(userRepository.findByPhoneNumber(PHONE)).thenReturn(Optional.of(user));
         when(passwordEncoder.matches("bon", "hash")).thenReturn(true);
+        LoginResponse session = new LoginResponse(userId, Role.CLIENT, true, "jwt", "refresh", "Bearer", 900);
+        when(tokenService.openSession(user)).thenReturn(session);
 
         LoginResponse response = authService.login(new LoginRequest(PHONE, "bon"));
 
-        assertThat(response.userId()).isEqualTo(userId);
+        assertThat(response).isSameAs(session);
         verify(userRepository).resetFailedAttempts(userId);
     }
 
@@ -101,6 +106,7 @@ class AuthServiceTest {
 
         assertThatThrownBy(() -> authService.login(new LoginRequest(PHONE, "bon")))
                 .isInstanceOf(AccountBlockedException.class);
+        verify(tokenService, never()).openSession(any());
     }
 
     @Test

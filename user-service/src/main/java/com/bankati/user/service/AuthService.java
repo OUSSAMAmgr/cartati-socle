@@ -16,11 +16,12 @@ import com.bankati.user.exception.AccountBlockedException;
 import com.bankati.user.exception.InvalidCredentialsException;
 import com.bankati.user.exception.InvalidPasswordChangeException;
 import com.bankati.user.repository.UserRepository;
+import com.bankati.user.token.TokenService;
 
 /**
  * Vérification des identifiants et changement de mot de passe.
  *
- * Version 0 : la connexion vérifie le mot de passe mais n'émet aucun token.
+ * Une connexion réussie ouvre une session : access token JWT RS256 + refresh token (TokenService).
  *
  * Blocage après {@value #MAX_FAILED_ATTEMPTS} échecs consécutifs. Piège évité : la classe est en
  * readOnly et une RuntimeException annule la transaction, donc l'incrément du compteur. login() a sa
@@ -36,10 +37,12 @@ public class AuthService {
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
+    private final TokenService tokenService;
 
-    public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder) {
+    public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder, TokenService tokenService) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
+        this.tokenService = tokenService;
     }
 
     @Transactional(noRollbackFor = {InvalidCredentialsException.class, AccountBlockedException.class})
@@ -66,7 +69,7 @@ public class AuthService {
         }
 
         log.info("Connexion réussie id={} role={}", user.getId(), user.getRole());
-        return new LoginResponse(user.getId(), user.getRole(), user.isMustChangePassword());
+        return tokenService.openSession(user);
     }
 
     @Transactional
