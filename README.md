@@ -9,7 +9,7 @@ Socle backend commun aux trois équipes (cellule DevOps). Il est issu du socle B
 | `user-service` | 8081 | Utilisateurs de la banque (ADMIN, AGENT, CLIENT), connexion, blocage après 5 échecs |
 | `cartati-commons` | – | Bibliothèque partagée par les 3 équipes (voir ci-dessous) |
 | `contracts/` | – | Contrats OpenAPI des 4 APIs, source de vérité unique, tag `contracts-vX.Y.Z` (voir `contracts/README.md`) |
-| `infra/` | – | Environnement commun Docker Compose, observabilité, e2e, k6 (lot L03) |
+| `infra/` | – | Environnement commun Docker Compose (Nginx + 2 gateways, une base par service, Kafka, Redis, Jaeger, Prometheus, Grafana, autoheal) : voir `infra/README.md` |
 
 ## Prérequis
 - Java 21, Maven 3.9+
@@ -51,7 +51,9 @@ Pour lancer user-service sans Eureka : `export EUREKA_CLIENT_ENABLED=false`.
 
 - Eureka : http://localhost:8761
 - Swagger UI de user-service : http://localhost:8081/swagger-ui.html
-- Santé : http://localhost:8081/actuator/health
+- Santé : http://localhost:8081/actuator/health · métriques : `/actuator/prometheus`
+
+Toute la plateforme en conteneurs (sans Maven) : `cd infra && docker compose up -d --build` (voir `infra/README.md`).
 
 ## Images Docker
 Un `Dockerfile` multi-stage par service (`discovery-service/`, `gateway-service/`, `user-service/`), contexte = racine du dépôt :

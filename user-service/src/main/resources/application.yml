@@ -33,12 +33,16 @@ management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,info,prometheus
   endpoint:
     health:
       # /actuator/health/liveness et /actuator/health/readiness (sondes du HEALTHCHECK Docker)
       probes:
         enabled: true
+  metrics:
+    tags:
+      # Étiquette commune à toutes les métriques (filtre des dashboards Grafana)
+      application: ${spring.application.name}
 
 logging:
   pattern:
