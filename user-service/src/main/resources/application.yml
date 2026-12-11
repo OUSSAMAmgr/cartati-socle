@@ -9,10 +9,13 @@ spring:
     username: ${DB_USERNAME:cardflow}
     password: ${DB_PASSWORD}
   jpa:
-    # Suffisant pour le socle. À remplacer par des migrations (Flyway) quand le schéma se stabilise.
+    # Le schéma est géré par Flyway (db/migration) ; Hibernate vérifie seulement qu'il correspond aux entités.
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
     open-in-view: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
 
 eureka:
   client:
