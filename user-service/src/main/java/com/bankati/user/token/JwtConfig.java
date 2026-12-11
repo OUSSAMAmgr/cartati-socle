@@ -12,8 +12,14 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
+
+import com.cartati.commons.security.CartatiJwt;
+import com.cartati.commons.security.CartatiSecurityProperties;
 
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;
@@ -58,6 +64,18 @@ public class JwtConfig {
     @Bean
     JwtEncoder jwtEncoder(RSAKey jwtSigningKey) {
         return new NimbusJwtEncoder(new ImmutableJWKSet<>(new JWKSet(jwtSigningKey)));
+    }
+
+    /**
+     * user-service vérifie ses propres jetons avec sa clé publique (pas d'appel HTTP à son propre JWKS), avec les
+     * mêmes règles que tous les services (cartati-commons : RS256, exp, iss, aud). Remplace le décodeur par défaut.
+     */
+    @Bean
+    JwtDecoder jwtDecoder(RSAKey jwtSigningKey, CartatiSecurityProperties securityProperties) throws JOSEException {
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withPublicKey(jwtSigningKey.toRSAPublicKey())
+                .signatureAlgorithm(SignatureAlgorithm.RS256).build();
+        decoder.setJwtValidator(CartatiJwt.validator(securityProperties.jwt()));
+        return decoder;
     }
 
     /**

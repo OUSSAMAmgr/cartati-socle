@@ -111,7 +111,7 @@ class TokenIntegrationTest {
         assertThat(restricted.getClaimAsStringList("roles")).isEmpty();
         assertThat(restricted.getClaimAsBoolean("pwd_change_required")).isTrue();
 
-        mvc.perform(post("/api/auth/change-password").header("X-User-Id", agent.getId().toString())
+        mvc.perform(post("/api/auth/change-password").header("Authorization", "Bearer " + first.accessToken())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"currentPassword": "%s", "newPassword": "Agent-Nouveau-2026"}
@@ -169,8 +169,15 @@ class TokenIntegrationTest {
         User client = newUser(Role.CLIENT, false);
         User admin = newUser(Role.ADMIN, false);
         LoginResponse session = login(client.getPhoneNumber());
+        mvc.perform(get("/api/users/me").header("Authorization", "Bearer " + session.accessToken()))
+                .andExpect(status().isOk());
 
         userService.block(client.getId(), new AuthenticatedUser(admin.getId(), Role.ADMIN));
+
+        // user-service relit le compte en base : l'access token encore valide est refusé tout de suite ici
+        mvc.perform(get("/api/users/me").header("Authorization", "Bearer " + session.accessToken()))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ACCOUNT_BLOCKED"));
 
         refresh(session.refreshToken())
                 .andExpect(status().isUnauthorized())

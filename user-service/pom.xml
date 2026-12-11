@@ -14,6 +14,12 @@
     <name>CardFlow - User Service</name>
 
     <dependencies>
+        <!-- Resource Server JWT (validation, 401/403 ProblemDetail), masquage des logs, X-Transaction-Id -->
+        <dependency>
+            <groupId>com.cardflow</groupId>
+            <artifactId>cartati-commons</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
@@ -67,6 +73,11 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-test</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

@@ -23,7 +23,8 @@ import com.cartati.commons.testapp.TestApplication;
  * Un service qui dépend de cartati-commons obtient, sans configuration : Jackson strict, X-Transaction-Id
  * dans le MDC, erreurs ProblemDetail avec code stable, logs masqués.
  */
-@SpringBootTest(classes = TestApplication.class)
+@SpringBootTest(classes = TestApplication.class,
+        properties = "cartati.security.public-paths=/payments,/blocked,/transition/**,/boom,/inexistant")
 @AutoConfigureMockMvc
 @ExtendWith(OutputCaptureExtension.class)
 class CartatiCommonsAutoConfigurationTest {
@@ -86,12 +87,21 @@ class CartatiCommonsAutoConfigurationTest {
 
     @Test
     void non_uuid_transaction_id_header_is_ignored() throws Exception {
-        mockMvc.perform(post("/payments").header("X-Transaction-Id", "abc\nFAUX LOG")
+        mockMvc.perform(post("/payments").header("X-Transaction-Id", "abc FAUX LOG")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"transactionId\":\"" + TX + "\",\"amount\":100}"))
                 .andExpect(status().isOk())
                 .andExpect(header().doesNotExist("X-Transaction-Id"))
                 .andExpect(jsonPath("$.mdcTransactionId").doesNotExist());
+    }
+
+    @Test
+    void header_with_a_line_break_is_rejected_with_400_by_the_firewall() throws Exception {
+        mockMvc.perform(post("/payments").header("X-Transaction-Id", "abc\nFAUX LOG")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"transactionId\":\"" + TX + "\",\"amount\":100}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("MALFORMED_REQUEST"));
     }
 
     @Test

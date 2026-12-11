@@ -38,6 +38,8 @@ x-spring-env: &spring-env
   SPRING_DATA_REDIS_HOST: redis
   SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD manquant dans .env}
   OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+  # Clés publiques des JWT (gateway et services d'équipe via cartati-commons) ; user-service utilise sa propre clé
+  CARTATI_SECURITY_JWT_JWKSETURI: http://user-service:8081/.well-known/jwks.json
   TZ: UTC
 
 x-spring-service: &spring-service
