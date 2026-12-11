@@ -1,0 +1,453 @@
+openapi: 3.0.3
+info:
+  title: CARTATI Token API (équipe B, tokenisation du portefeuille mobile)
+  version: 1.0.0
+  description: |
+    Token vault du portefeuille mobile : le vrai numéro de carte (PAN) n'est **jamais** stocké sur le
+    téléphone. Le téléphone ne détient qu'un token ; chaque paiement utilise un cryptogramme à usage unique.
+
+    **Parcours**
+    1. Provisioning : l'émetteur (C), à la demande du porteur, enregistre la carte → `token` (PAN chiffré
+       AES-GCM dans le vault, retrouvé par hash HMAC).
+    2. Paiement : l'app porteur demande un cryptogramme pour un montant → QR code
+       `{token, cryptogram, atc}` lu par le terminal du commerçant (A).
+    3. Le switch (B) appelle `detokenize` : vérifie HMAC(token, montant, ATC, horodatage), usage unique,
+       ATC strictement croissant, validité 60 s. Un QR intercepté et rejoué est **refusé ici, par le switch**,
+       avant d'atteindre l'émetteur (`CRYPTOGRAMME_REJOUE` → refus `FRAUDE_SUSPECTEE`).
+
+    **Règles communes (toutes les specs CARTATI)** : montants entiers en centimes (`int64`), dates ISO 8601
+    UTC, `X-Transaction-Id` propagé, erreurs `application/problem+json` avec `code` stable, jamais de PAN
+    complet dans les logs ni dans une réponse destinée au téléphone.
+
+    **Budget de timeouts** : appel switch → token-service **1 s** (inclus dans le budget A→B de 10 s) ;
+    app → token-service 5 s (extension `x-timeout-ms`).
+  contact:
+    name: Équipe B
+servers:
+  - url: http://localhost:8084
+    description: token-service en direct (réseau interne)
+  - url: http://localhost:8080
+    description: gateway (app porteur)
+security:
+  - bearerAuth: []
+tags:
+  - name: tokens
+    description: Provisioning et cycle de vie des tokens
+  - name: cryptograms
+    description: Cryptogrammes à usage unique
+  - name: detokenization
+    description: Conversion token → PAN (switch uniquement)
+
+paths:
+  /api/token/tokens:
+    post:
+      tags: [tokens]
+      operationId: provisionToken
+      summary: Enregistrer une carte dans le portefeuille (provisioning)
+      description: |
+        Appelé par l'émetteur (rôle service), qui seul connaît le PAN. Idempotent sur (`cardId`, `deviceId`) :
+        une carte déjà enregistrée sur ce téléphone renvoie le même token.
+      x-timeout-ms: 5000
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProvisioningRequest'
+      responses:
+        '201':
+          description: Token créé (ou existant)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenView'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    get:
+      tags: [tokens]
+      operationId: listTokens
+      summary: Tokens du porteur connecté
+      description: "Rôle : CLIENT (ses propres tokens)."
+      x-timeout-ms: 5000
+      parameters:
+        - name: cardId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Liste des tokens
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TokenView'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/token/tokens/{token}:
+    delete:
+      tags: [tokens]
+      operationId: suspendToken
+      summary: Supprimer un token (téléphone perdu, retrait du portefeuille)
+      description: "Le token passe à SUSPENDED ; tout cryptogramme ultérieur est refusé. Rôles : CLIENT propriétaire, service émetteur."
+      x-timeout-ms: 5000
+      parameters:
+        - $ref: '#/components/parameters/TokenPath'
+      responses:
+        '204':
+          description: Token suspendu
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/token/tokens/{token}/cryptograms:
+    post:
+      tags: [cryptograms]
+      operationId: generateCryptogram
+      summary: Obtenir un cryptogramme à usage unique pour un paiement
+      description: |
+        L'ATC du token est incrémenté. Le cryptogramme vaut HMAC(token, montant, ATC, horodatage), est
+        valable 60 s et utilisable une seule fois. Rôle : CLIENT propriétaire du token.
+      x-timeout-ms: 5000
+      parameters:
+        - $ref: '#/components/parameters/TokenPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CryptogramRequest'
+      responses:
+        '201':
+          description: Cryptogramme (contenu du QR code)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cryptogram'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/token/detokenize:
+    post:
+      tags: [detokenization]
+      operationId: detokenize
+      summary: Vérifier le cryptogramme et retrouver le PAN
+      description: |
+        Réservé au switch (rôle service, réseau interne). Vérifie, dans l'ordre : token actif, cryptogramme
+        valide pour ce montant, non expiré (60 s), jamais utilisé, ATC strictement supérieur au dernier ATC
+        accepté. Le cryptogramme est consommé de façon atomique (deux appels simultanés → un seul succès).
+        Échec : 422 avec `TOKEN_INACTIF`, `CRYPTOGRAMME_INVALIDE`, `CRYPTOGRAMME_EXPIRE` ou
+        `CRYPTOGRAMME_REJOUE` ; le switch refuse alors avec `FRAUDE_SUSPECTEE`.
+      x-timeout-ms: 1000
+      parameters:
+        - $ref: '#/components/parameters/XTransactionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DetokenizeRequest'
+      responses:
+        '200':
+          description: Cryptogramme accepté et consommé
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetokenizeResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT RS256 émis par user-service (utilisateur ou service).
+
+  parameters:
+    XTransactionId:
+      name: X-Transaction-Id
+      in: header
+      required: true
+      description: Identifiant de bout en bout (UUID généré par A). Égal au `transactionId` du corps ; mis dans le MDC et les traces.
+      schema:
+        type: string
+        format: uuid
+    TokenPath:
+      name: token
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[0-9]{16}$'
+
+  responses:
+    BadRequest:
+      description: Requête invalide (`VALIDATION_ERROR`, `MALFORMED_REQUEST`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: JWT absent ou invalide (`UNAUTHENTICATED`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: Rôle insuffisant ou token d'un autre porteur (`FORBIDDEN_OPERATION`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Token inconnu (`TOKEN_INCONNU`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: Token suspendu (`TOKEN_INACTIF`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unprocessable:
+      description: "`TOKEN_INACTIF`, `CRYPTOGRAMME_INVALIDE`, `CRYPTOGRAMME_EXPIRE`, `CRYPTOGRAMME_REJOUE`"
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    # ---- Types communs à toutes les specs CARTATI (garder identiques) ----
+    Amount:
+      type: integer
+      format: int64
+      minimum: 1
+      description: Montant en centimes (1250 = 12,50 MAD). Jamais de décimales.
+      example: 1250
+    Currency:
+      type: string
+      enum: [MAD]
+      default: MAD
+      description: Devise ISO 4217 (unique pour l'instant)
+    TransactionId:
+      type: string
+      format: uuid
+      description: Identifiant de bout en bout généré par l'acquéreur (A)
+      example: 3f2a9c1e-7b4d-4e8a-9c21-5d6e7f809a1b
+    TransactionStatus:
+      type: string
+      enum: [EN_ATTENTE, AUTORISEE, REFUSEE, ANNULEE, CAPTUREE, REMBOURSEE]
+      description: |
+        EN_ATTENTE → AUTORISEE | REFUSEE | ANNULEE ; AUTORISEE → CAPTUREE | ANNULEE ; CAPTUREE → REMBOURSEE.
+    RefusalCode:
+      type: string
+      enum: [SOLDE_INSUFFISANT, CARTE_BLOQUEE, CARTE_EXPIREE, PLAFOND_DEPASSE, OTP_INVALIDE, FRAUDE_SUSPECTEE, BANQUE_INDISPONIBLE]
+      description: Présent si et seulement si `status` vaut REFUSEE
+    PendingReason:
+      type: string
+      enum: [OTP_REQUIRED, ISSUER_TIMEOUT]
+      description: |
+        Pourquoi la transaction est EN_ATTENTE : OTP_REQUIRED (le porteur doit saisir l'OTP) ou
+        ISSUER_TIMEOUT (pas de réponse à temps ; un reversal est en cours, jamais AUTORISEE par défaut).
+    Channel:
+      type: string
+      enum: [ECOMMERCE, POS, WALLET]
+      description: ECOMMERCE (boutique en ligne, OTP exigé), POS (terminal), WALLET (QR du portefeuille mobile)
+    MaskedPan:
+      type: string
+      pattern: '^[0-9]{6}\*{3,9}[0-9]{4}$'
+      example: '411111******1111'
+    Pan:
+      type: string
+      pattern: '^[0-9]{13,19}$'
+      description: Numéro de carte complet. Ne transite qu'entre A, B et C (réseau interne). Jamais journalisé.
+      example: '4111111111111111'
+    CardData:
+      type: object
+      required: [pan, expiryMonth, expiryYear]
+      properties:
+        pan:
+          $ref: '#/components/schemas/Pan'
+        expiryMonth:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 12
+        expiryYear:
+          type: integer
+          format: int32
+          minimum: 2000
+          maximum: 2099
+        cvv:
+          type: string
+          pattern: '^[0-9]{3,4}$'
+          description: Obligatoire en ECOMMERCE et POS. Jamais stocké ni journalisé.
+    Problem:
+      type: object
+      description: Erreur RFC 7807 (application/problem+json)
+      required: [status, code]
+      properties:
+        type:
+          type: string
+          example: 'urn:cartati:error:VALIDATION_ERROR'
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          description: Code stable sur lequel s'appuient les autres équipes et le front
+          example: VALIDATION_ERROR
+        timestamp:
+          type: string
+          format: date-time
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        field:
+          type: string
+          description: Champ illisible (MALFORMED_REQUEST)
+        errors:
+          type: object
+          additionalProperties:
+            type: string
+          description: Erreurs de validation par champ (VALIDATION_ERROR)
+
+    # ---- Types propres au token-service ----
+    ProvisioningRequest:
+      type: object
+      required: [cardId, cardholderId, deviceId, card]
+      properties:
+        cardId:
+          type: string
+          format: uuid
+          description: Carte chez l'émetteur
+        cardholderId:
+          type: string
+          format: uuid
+          description: Porteur (propriétaire du token)
+        deviceId:
+          type: string
+          maxLength: 128
+          description: Identifiant du téléphone
+        card:
+          $ref: '#/components/schemas/CardData'
+    TokenView:
+      type: object
+      required: [token, cardId, maskedPan, status, createdAt]
+      description: Ne contient jamais le PAN complet
+      properties:
+        token:
+          type: string
+          pattern: '^[0-9]{16}$'
+        cardId:
+          type: string
+          format: uuid
+        deviceId:
+          type: string
+        maskedPan:
+          $ref: '#/components/schemas/MaskedPan'
+        status:
+          type: string
+          enum: [ACTIVE, SUSPENDED]
+        lastAtc:
+          type: integer
+          format: int64
+          minimum: 0
+        createdAt:
+          type: string
+          format: date-time
+    CryptogramRequest:
+      type: object
+      required: [amount]
+      properties:
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+    Cryptogram:
+      type: object
+      required: [token, cryptogram, atc, amount, issuedAt, expiresAt]
+      properties:
+        token:
+          type: string
+          pattern: '^[0-9]{16}$'
+        cryptogram:
+          type: string
+        atc:
+          type: integer
+          format: int64
+          minimum: 1
+        amount:
+          $ref: '#/components/schemas/Amount'
+        issuedAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+          description: issuedAt + 60 s
+    DetokenizeRequest:
+      type: object
+      required: [transactionId, token, cryptogram, atc, amount]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        token:
+          type: string
+          pattern: '^[0-9]{16}$'
+        cryptogram:
+          type: string
+        atc:
+          type: integer
+          format: int64
+          minimum: 1
+        amount:
+          $ref: '#/components/schemas/Amount'
+    DetokenizeResponse:
+      type: object
+      required: [transactionId, card, cardId]
+      description: Contient le PAN complet ; à transmettre uniquement à l'émetteur, jamais journalisé.
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        cardId:
+          type: string
+          format: uuid
+        card:
+          $ref: '#/components/schemas/CardData'
