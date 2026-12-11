@@ -2,16 +2,49 @@
 
 Les contrats OpenAPI 3 des trois équipes vivent ici, et seulement ici :
 
-| Fichier | Propriétaire | Consommateurs |
-|---|---|---|
-| `acquirer.yaml` | Équipe A | frontend |
-| `switch.yaml` | Équipe B | Équipe A, frontend (console) |
-| `token.yaml` | Équipe B | Équipe B (switch), frontend (portefeuille) |
-| `issuer.yaml` | Équipe C | Équipe B, frontend (app porteur) |
+| Fichier | Propriétaire | Appelé par | Préfixe |
+|---|---|---|---|
+| `acquirer.yaml` | Équipe A | front (boutique, terminal, espace commerçant) | `/api/acquirer` |
+| `switch.yaml` | Équipe B | Équipe A (JWT de service), console du switch | `/api/switch` |
+| `token.yaml` | Équipe B | Équipe C (provisioning), app porteur, switch (détokenisation) | `/api/token` |
+| `issuer.yaml` | Équipe C | Équipe B (JWT de service), app porteur (boîte SMS) | `/api/issuer` |
 
-Règles :
+Parcours d'une autorisation : front → `POST /api/acquirer/payments` → `POST /api/switch/authorizations`
+→ `POST /api/issuer/authorizations` (puis `/otp/verify` pour un paiement en ligne).
+
+## Règles portées par tous les contrats
+- **Montants** : `integer` / `int64` en centimes (schéma `Amount`). Jamais `number`. `12.5` → 400.
+- **`transactionId`** : UUID généré par A, dans le corps et dans `X-Transaction-Id`, inchangé jusqu'à C.
+- **Idempotence** : `Idempotency-Key` (= `transactionId`, ou `refundId` pour un remboursement) ; doublon →
+  même réponse + `Idempotent-Replayed: true` ; même clé, corps différent → 409 `IDEMPOTENCY_CONFLICT`.
+- **Statuts** (`TransactionStatus`) et **codes de refus** (`RefusalCode`) : mêmes valeurs que `cartati-commons`.
+  Un refus métier est un 200/201 avec `status: REFUSEE`, pas une erreur HTTP.
+  `EN_ATTENTE` est précisé par `pendingReason` : `OTP_REQUIRED` ou `ISSUER_TIMEOUT`.
+- **Dates** : `date-time` ISO 8601 UTC. **Erreurs** : `application/problem+json` avec `code` stable.
+- **Budget de timeouts** (extension `x-timeout-ms` sur chaque opération) :
+  Front→A **15 s** · A→B **10 s** · B→C **5 s** · switch→token-service **1 s**.
+  Un timeout B→C déclenche un reversal (`POST /api/issuer/reversals` ou Kafka `payment.reversal`), jamais
+  un second débit ; la transaction reste EN_ATTENTE, jamais AUTORISEE par défaut.
+- Les événements Kafka (`payment.reversal`, `payment.status`, `clearing.file.ready`) sont décrits au lot L10.
+
+## Types communs
+Le bloc `# ---- Types communs` (Amount, Currency, TransactionId, TransactionStatus, RefusalCode,
+PendingReason, Channel, MaskedPan, Pan, CardData, Problem) est **identique** dans les 4 fichiers, pour que
+chaque contrat reste autonome (génération de clients, validation). Le modifier dans les 4, même commit :
+```bash
+contracts/check-common.sh          # échoue si un contrat diverge
+```
+
+## Vérification (depuis la racine du socle)
+```bash
+npx @redocly/cli@1 lint contracts/*.yaml   # configuration : redocly.yaml
+contracts/check-common.sh
+```
+
+## Versions et changements
 - Contrats définis ensemble au Sprint 0, validés par l'encadrant avant toute ligne de code.
-- Toute modification = Pull Request sur ce dépôt, approuvée par les équipes concernées.
-- Chaque version validée est taguée `contracts-vX.Y.Z`. Les équipes épinglent ce tag (`scripts/fetch-contracts.sh`).
-
-Contenu rempli au lot L02.
+- Toute modification = Pull Request sur ce dépôt, approuvée par les équipes concernées ; `info.version`
+  suit le semver (ajout compatible → mineure, changement cassant → majeure, refusé par `openapi-diff` en CI).
+- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.0.0**).
+- Les équipes épinglent ce tag : `scripts/fetch-contracts.sh` (dépôts A, B, C) copie les specs du tag dans
+  `target/contracts/` (non versionné), d'où partent les tests de contrat et la génération des clients du front.

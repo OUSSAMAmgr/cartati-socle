@@ -8,7 +8,7 @@ Socle backend commun aux trois équipes (cellule DevOps). Il est issu du socle B
 | `gateway-service` | 8080 | Point d'entrée unique (Spring Cloud Gateway) : routage `lb://`, identifiant de corrélation |
 | `user-service` | 8081 | Utilisateurs de la banque (ADMIN, AGENT, CLIENT), connexion, blocage après 5 échecs |
 | `cartati-commons` | – | Bibliothèque partagée par les 3 équipes (voir ci-dessous) |
-| `contracts/` | – | Contrats OpenAPI des équipes, source de vérité unique (lot L02) |
+| `contracts/` | – | Contrats OpenAPI des 4 APIs, source de vérité unique, tag `contracts-vX.Y.Z` (voir `contracts/README.md`) |
 | `infra/` | – | Environnement commun Docker Compose, observabilité, e2e, k6 (lot L03) |
 
 ## Prérequis
