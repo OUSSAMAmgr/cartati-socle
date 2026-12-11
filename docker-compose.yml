@@ -1,15 +1,26 @@
-# Base de données du socle. Les services se lancent avec Maven (voir README).
+# Base de données du socle (développement local). Les services se lancent avec Maven (voir README).
+# L'environnement commun complet (tous les services, Kafka, observabilité) est dans infra/.
+# Syntaxe : ${VAR:-defaut} = valeur par défaut ; ${VAR:?message} = variable obligatoire.
 services:
   postgres:
     image: postgres:16
     environment:
-      POSTGRES_DB: bankati_users
-      POSTGRES_USER: ${DB_USERNAME:bankati}
+      POSTGRES_DB: ${DB_NAME:-bankati_users}
+      # Même défaut que user-service/application.yml (DB_USERNAME:cardflow)
+      POSTGRES_USER: ${DB_USERNAME:-cardflow}
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD doit être défini dans .env}
     ports:
-      - "5432:5432"
+      # DB_PORT : à changer si un PostgreSQL local occupe déjà 5432 (penser alors à DB_URL)
+      - "${DB_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # $$ : le $ est laissé au shell du conteneur (variables POSTGRES_*)
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
 
 volumes:
   postgres-data:
