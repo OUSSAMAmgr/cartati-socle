@@ -102,9 +102,20 @@ public class UserService {
         return userRepository.findById(id).orElseThrow(() -> new UserNotFoundException(id));
     }
 
+    /**
+     * Liste blanche : on énumère ce qui est permis plutôt que ce qui est interdit.
+     * (Bug corrigé : l'ancienne version n'interdisait que AGENT → ADMIN, un agent pouvait donc créer un agent.)
+     */
     private void checkCreationAllowed(Role creatorRole, Role requestedRole) {
-        if (creatorRole == Role.AGENT && requestedRole == Role.ADMIN) {
-            throw new ForbiddenOperationException("Un agent ne peut créer que des clients");
+        boolean allowed = switch (creatorRole) {
+            case ADMIN -> true;
+            case AGENT -> requestedRole == Role.CLIENT;
+            case CLIENT -> false;
+        };
+        if (!allowed) {
+            throw new ForbiddenOperationException(creatorRole == Role.AGENT
+                    ? "Un agent ne peut créer que des clients"
+                    : "Ce profil ne peut pas créer d'utilisateur");
         }
     }
 }
