@@ -41,8 +41,9 @@ Seul Nginx écoute sur toutes les interfaces ; les autres ports sont liés à `1
   pool épuisé) : Docker le marque `unhealthy` mais ne fait rien de plus, d'où ce conteneur.
 - **Limites mémoire** (`deploy.resources.limits`) : une fuite dans un service ne fait pas tomber les autres ;
   la JVM dimensionne son tas à 75 % de la limite.
-- **Réseaux** : `backend` est `internal` (aucune sortie vers l'extérieur : bases, gateway, services) ;
-  `edge` ne contient que les conteneurs qui publient un port.
+- **Réseaux** : `backend` est `internal` (aucune sortie vers l'extérieur : bases, user-service, services
+  d'équipe) ; `edge` contient les conteneurs qui publient un port, plus la gateway, qui doit pouvoir joindre
+  un service d'équipe lancé sur l'hôte (voir ci-dessous).
 - **Nginx** : `resolve` relit le DNS Docker toutes les 10 s (répliques ajoutées ou relancées prises en compte),
   bascule vers l'autre gateway sur erreur/timeout, **ne rejoue jamais un POST** (pas de double débit),
   corps limité à 64 Ko, `/actuator` non exposé.
@@ -73,6 +74,15 @@ COMPOSE_PROFILES=equipe-c docker compose up -d --build       # ou dans .env
   ```
 - Variables fournies : `EUREKA_URL`, `EUREKA_INSTANCE_PREFER_IP_ADDRESS`, `DB_URL`/`DB_USERNAME`/`DB_PASSWORD`,
   `SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:19092`, `SPRING_DATA_REDIS_HOST/PASSWORD`, `OTEL_EXPORTER_OTLP_ENDPOINT`.
+
+## Développement d'une équipe contre l'environnement commun
+Une équipe lance son service sur l'hôte (`mvn spring-boot:run`) avec ses dépendances locales
+(`infra/docker-compose.local.yml` de son dépôt : sa base + stubs WireMock des autres équipes). Pour que la
+gateway du socle le joigne, le service s'enregistre dans Eureka sous le nom `host.docker.internal` :
+```bash
+export EUREKA_INSTANCE_HOSTNAME=host.docker.internal EUREKA_INSTANCE_PREFER_IP_ADDRESS=false
+```
+Ne pas activer en même temps le profil Compose du même service (deux instances dans Eureka).
 
 ## Vérifications rapides
 ```bash
