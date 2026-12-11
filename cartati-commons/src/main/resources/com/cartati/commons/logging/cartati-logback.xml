@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Configuration de logs commune aux services CARTATI (incluse par logback-spring.xml).
+  - %mask(...) masque PAN (13-19 chiffres) et champs cvv/otp/pin/password dans TOUTE la ligne,
+    pile d'exception comprise ; %nopex (en tête) empêche Logback d'ajouter une pile non masquée en fin de ligne.
+  - Horodatage ISO 8601 UTC, transactionId et correlationId (MDC) sur chaque ligne.
+  - logging.pattern.level (LOG_LEVEL_PATTERN) et logging.level.* de Spring Boot restent utilisables.
+-->
+<included>
+    <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+    <conversionRule conversionWord="mask" class="com.cartati.commons.logging.PanMaskingConverter"/>
+    <springProperty scope="context" name="CARTATI_APP" source="spring.application.name" defaultValue="-"/>
+    <property name="CONSOLE_LOG_PATTERN"
+              value="%nopex%mask(%d{yyyy-MM-dd'T'HH:mm:ss.SSS'Z',UTC} ${LOG_LEVEL_PATTERN:-%5p} [${CARTATI_APP},tx=%X{transactionId:-},corr=%X{correlationId:-}] [%15.15t] %-40.40logger{39} : %m%n${LOG_EXCEPTION_CONVERSION_WORD:-%wEx})"/>
+    <property name="CONSOLE_LOG_CHARSET" value="UTF-8"/>
+    <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</included>
