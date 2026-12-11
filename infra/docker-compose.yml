@@ -80,6 +80,9 @@ services:
     environment:
       <<: *spring-env
     # Pas de port publié : on passe toujours par Nginx (8080), qui répartit entre les répliques.
+    # Réseau edge : joindre les services d'équipe lancés sur l'hôte (enregistrés comme host.docker.internal).
+    networks: [backend, edge]
+    extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on:
       discovery-service:
         condition: service_healthy
