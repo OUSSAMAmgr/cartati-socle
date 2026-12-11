@@ -5,7 +5,7 @@ Socle backend commun aux trois équipes (cellule DevOps). Il est issu du socle B
 | Module | Port | Rôle |
 |---|---|---|
 | `discovery-service` | 8761 | Annuaire Eureka : chaque service s'y enregistre |
-| `gateway-service` | 8080 | Point d'entrée unique (Spring Cloud Gateway) : routage `lb://`, identifiant de corrélation |
+| `gateway-service` | 8080 | Point d'entrée unique (Spring Cloud Gateway) : validation JWT, suppression des en-têtes d'identité forgés, routage `lb://`, identifiant de corrélation |
 | `user-service` | 8081 | Utilisateurs (ADMIN, AGENT, CLIENT, MERCHANT, TEACHER), connexion, JWT RS256 + JWKS, blocage après 5 échecs |
 | `cartati-commons` | – | Bibliothèque partagée par les 3 équipes (voir ci-dessous) |
 | `contracts/` | – | Contrats OpenAPI des 4 APIs, source de vérité unique, tag `contracts-vX.Y.Z` (voir `contracts/README.md`) |
@@ -77,18 +77,24 @@ modification d'une migration déjà appliquée. Les tests rejouent les mêmes mi
 ## Parcours de test (via la gateway, port 8080)
 ```bash
 GW=http://localhost:8080
-# 1. Première connexion de l'administrateur : passwordChangeRequired=true
-curl -s -X POST $GW/api/auth/login -H 'Content-Type: application/json' \
-  -d '{"phoneNumber":"0600000000","password":"<ADMIN_PASSWORD>"}'
-ADMIN=<userId renvoyé>
+login() { curl -s -X POST $GW/api/auth/login -H 'Content-Type: application/json' \
+  -d "{\"phoneNumber\":\"$1\",\"password\":\"$2\"}" | sed -E 's/.*"accessToken":"([^"]+)".*/\1/'; }
 
-# 2. Changement de mot de passe obligatoire
-curl -s -X POST $GW/api/auth/change-password -H "X-User-Id: $ADMIN" -H 'Content-Type: application/json' \
+# 1. Première connexion de l'administrateur : passwordChangeRequired=true, jeton SANS rôle
+TOKEN=$(login 0600000000 '<ADMIN_PASSWORD>')
+curl -s $GW/api/users/me -H "Authorization: Bearer $TOKEN"        # 403 PASSWORD_CHANGE_REQUIRED
+
+# 2. Changement de mot de passe obligatoire (seul endpoint ouvert avec ce jeton), puis reconnexion
+curl -s -X POST $GW/api/auth/change-password -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"currentPassword":"<ADMIN_PASSWORD>","newPassword":"Admin-Nouveau-2026"}'
+ADMIN=$(login 0600000000 Admin-Nouveau-2026)
 
 # 3. Création d'un agent (le serveur renvoie un mot de passe provisoire)
-curl -s -X POST $GW/api/users -H "X-User-Id: $ADMIN" -H 'Content-Type: application/json' \
+curl -s -X POST $GW/api/users -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
   -d '{"phoneNumber":"0612345678","firstName":"Sara","lastName":"Alaoui","nationalId":"AB123456","role":"AGENT"}'
+
+# Sans jeton → 401 UNAUTHENTICATED ; un X-User-Id forgé est supprimé par la gateway et ignoré partout
+curl -s -i $GW/api/users -H "X-User-Id: <uuid de l'admin>"
 
 # 4. Un agent ne peut créer que des CLIENT : role=AGENT → 403 FORBIDDEN_OPERATION
 
@@ -118,10 +124,15 @@ for i in 1 2 3 4 5; do curl -s -X POST $GW/api/auth/login -H 'Content-Type: appl
   d'empreinte SHA-256 uniquement. `POST /api/auth/logout` le révoque ; bloquer un compte révoque ses sessions
   (l'access token en cours expire au plus tard 15 min après).
 
-## Règles de sécurité de la version 0
-- **`X-User-Id` n'est pas sûr** : l'identité est déclarée par l'appelant et la gateway ne supprime pas cet
-  en-tête. Il suffit de connaître l'UUID d'un admin pour agir en son nom. Le lot L04 le remplace par un
-  JWT RS256 émis par user-service et validé par la gateway et chaque service.
+## Règles de sécurité
+- **Identité = JWT uniquement** (lot L04). L'ancien en-tête `X-User-Id` (déclaré par l'appelant, donc
+  falsifiable) n'est plus lu. La **gateway** valide le jeton (401/403 avant tout service), **supprime** tout
+  en-tête `X-User-*` / `X-Auth-*` reçu du client, puis ajoute `X-User-Id` (sub) et `X-User-Roles` tirés du jeton
+  (informatifs : logs, traces). Chaque **service revalide** le JWT transmis dans `Authorization` (défense en
+  profondeur : un appel qui contourne la gateway n'obtient rien).
+- La gateway exige un jeton portant au moins un rôle ; publics : `/api/auth/login|refresh|logout`,
+  `/.well-known/jwks.json`, santé. Le JWKS est gardé en mémoire : user-service peut tomber sans que la
+  validation s'arrête (relu seulement si un `kid` inconnu apparaît, lors d'une rotation de clé).
 - Blocage après 5 échecs consécutifs (`failed_login_attempts`, UPDATE atomique, remise à zéro au succès).
   Numéro inconnu et mauvais mot de passe renvoient la même erreur ; un compte bloqué n'est révélé
   (`ACCOUNT_BLOCKED`) qu'à la tentative qui le bloque ou avec le bon mot de passe.
@@ -143,9 +154,21 @@ avec `com.cardflow:cartati-commons:${cartati-commons.version}` ; il n'en existe 
 | `web.TransactionIdPropagationInterceptor` | À poser sur les `RestClient` : MDC → `X-Transaction-Id` sortant |
 | `error.BusinessException`, `CartatiExceptionHandler` | Base des erreurs ; ProblemDetail avec `code`, `timestamp`, `transactionId` |
 | `config.CartatiJackson` | Auto-configuré : `12.5` ou `"1250"` vers un `long` → 400, `null` ≠ 0, dates ISO 8601 UTC |
+| `security.CartatiSecurityAutoConfiguration` | Auto-configuré : Resource Server JWT RS256 (JWKS de user-service), sans état, **jeton + au moins un rôle exigés partout** sauf santé/métriques/Swagger ; 401 `UNAUTHENTICATED`, 403 `FORBIDDEN_OPERATION` / `PASSWORD_CHANGE_REQUIRED` en ProblemDetail ; `@PreAuthorize` actif |
+| `security.CartatiPrincipal` | `CartatiPrincipal.current()` : `subject`, `roles`, `userId()`, `isService()` tirés du JWT (jamais de `X-User-Id`) |
+| `security.CartatiJwt`, `CartatiRoles` | Règles de validation partagées avec la gateway (RS256, `exp`, `iss`, `aud`), noms des claims et des rôles |
 
 Côté service : `@RestControllerAdvice class GlobalExceptionHandler extends CartatiExceptionHandler {}`,
-montants en `Long` + `@NotNull @Positive` dans les DTO.
+montants en `Long` + `@NotNull @Positive` dans les DTO, règles de rôle par `@PreAuthorize("hasRole('MERCHANT')")`.
+
+| Propriété (`cartati.security.*`) | Défaut | Usage |
+|---|---|---|
+| `jwt.jwk-set-uri` (env `CARTATI_SECURITY_JWT_JWKSETURI`) | `http://localhost:8080/.well-known/jwks.json` (via la gateway, service lancé sur l'hôte) | Compose : `http://user-service:8081/.well-known/jwks.json` |
+| `jwt.public-key` | – | clé publique fixe (base64 X.509) à la place du JWKS : tests |
+| `jwt.issuer` / `jwt.audience` | `cartati-user-service` / `cartati` | claims exigés |
+| `public-paths` / `authenticated-paths` | – | chemins sans jeton / avec jeton mais sans rôle exigé |
+
+Tests d'un service : `spring-security-test`, `mockMvc.perform(get(...).with(jwt().authorities(new SimpleGrantedAuthority("ROLE_MERCHANT"))))`.
 
 ## Tests
 ```bash

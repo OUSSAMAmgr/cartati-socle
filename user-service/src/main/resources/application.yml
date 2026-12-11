@@ -58,3 +58,16 @@ cartati:
     access-token-ttl: 15m
     refresh-token-ttl: 8h
     private-key: ${JWT_PRIVATE_KEY:}
+  # Validation des JWT (cartati-commons). user-service vérifie avec sa propre clé (JwtConfig.jwtDecoder).
+  security:
+    jwt:
+      issuer: ${cartati.jwt.issuer}
+      audience: ${cartati.jwt.audience}
+    public-paths:
+      - /api/auth/login
+      - /api/auth/refresh
+      - /api/auth/logout
+      - /.well-known/jwks.json
+    # Jeton valide sans rôle accepté : c'est le seul endpoint ouvert avec un mot de passe provisoire
+    authenticated-paths:
+      - /api/auth/change-password

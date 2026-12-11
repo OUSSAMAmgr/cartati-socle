@@ -1,11 +1,8 @@
 package com.bankati.user.web;
 
-import java.util.UUID;
-
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -13,7 +10,6 @@ import com.bankati.user.dto.ChangePasswordRequest;
 import com.bankati.user.dto.LoginRequest;
 import com.bankati.user.dto.LoginResponse;
 import com.bankati.user.dto.RefreshTokenRequest;
-import com.bankati.user.exception.UnauthenticatedException;
 import com.bankati.user.security.CurrentUserProvider;
 import com.bankati.user.service.AuthService;
 import com.bankati.user.token.TokenService;
@@ -29,10 +25,13 @@ public class AuthController {
 
     private final AuthService authService;
     private final TokenService tokenService;
+    private final CurrentUserProvider currentUserProvider;
 
-    public AuthController(AuthService authService, TokenService tokenService) {
+    public AuthController(AuthService authService, TokenService tokenService,
+                          CurrentUserProvider currentUserProvider) {
         this.authService = authService;
         this.tokenService = tokenService;
+        this.currentUserProvider = currentUserProvider;
     }
 
     @PostMapping("/login")
@@ -55,18 +54,14 @@ public class AuthController {
     }
 
     /**
-     * Seul endpoint accessible avec un mot de passe provisoire : il n'utilise donc pas
-     * CurrentUserProvider, qui refuse ces utilisateurs. Le mot de passe actuel est revérifié.
+     * Seul endpoint accessible avec un jeton de mot de passe provisoire (sans rôle : voir
+     * cartati.security.authenticated-paths). Il n'utilise donc pas CurrentUserProvider.resolve(), qui refuse ces
+     * utilisateurs. Le mot de passe actuel est revérifié. Ensuite, POST /api/auth/refresh donne un jeton avec rôle.
      */
     @PostMapping("/change-password")
     @Operation(summary = "Changer son mot de passe (obligatoire à la première connexion)")
-    public ResponseEntity<Void> changePassword(
-            @RequestHeader(value = CurrentUserProvider.USER_ID_HEADER, required = false) UUID userId,
-            @Valid @RequestBody ChangePasswordRequest request) {
-        if (userId == null) {
-            throw new UnauthenticatedException();
-        }
-        authService.changePassword(userId, request);
+    public ResponseEntity<Void> changePassword(@Valid @RequestBody ChangePasswordRequest request) {
+        authService.changePassword(currentUserProvider.currentUserId(), request);
         return ResponseEntity.noContent().build();
     }
 }

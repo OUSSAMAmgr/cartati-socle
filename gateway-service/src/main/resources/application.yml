@@ -17,6 +17,18 @@ spring:
           uri: lb://user-service
           predicates:
             - Path=/api/users/**
+        # Clés publiques des JWT : pour les services d'équipe lancés sur l'hôte (cartati-commons, défaut
+        # http://localhost:8080/.well-known/jwks.json)
+        - id: user-service-jwks
+          uri: lb://user-service
+          predicates:
+            - Path=/.well-known/jwks.json
+
+# Validation des JWT (GatewaySecurityConfig). Compose : CARTATI_SECURITY_JWT_JWKSETURI=http://user-service:8081/...
+cartati:
+  security:
+    jwt:
+      jwk-set-uri: http://localhost:8081/.well-known/jwks.json
 
 eureka:
   client:
