@@ -53,6 +53,19 @@ Pour lancer user-service sans Eureka : `export EUREKA_CLIENT_ENABLED=false`.
 - Swagger UI de user-service : http://localhost:8081/swagger-ui.html
 - Santé : http://localhost:8081/actuator/health
 
+## Images Docker
+Un `Dockerfile` multi-stage par service (`discovery-service/`, `gateway-service/`, `user-service/`), contexte = racine du dépôt :
+```bash
+docker build -f user-service/Dockerfile -t cartati/user-service .
+```
+- Étape 1 `maven:3.9-eclipse-temurin-21` : `mvn -pl <service> -am package` (cache `~/.m2` BuildKit), puis
+  découpage du jar en couches Spring Boot (dépendances / loader / snapshots / application).
+- Étape 2 `eclipse-temurin:21-jre-alpine` : JRE seul, utilisateur **non-root** `cartati`,
+  `-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError` (le tas suit la limite mémoire du conteneur).
+- `HEALTHCHECK` sur `/actuator/health/readiness` (sondes liveness/readiness activées) : utilisé par
+  `depends_on: service_healthy` et par autoheal. Arrêt gracieux (`server.shutdown: graceful`).
+- Les tests ne tournent pas dans l'image (`-DskipTests`) : c'est le rôle de `mvn verify` en CI.
+
 ## Base de données
 Le schéma est versionné par **Flyway** (`user-service/src/main/resources/db/migration`) et Hibernate est en
 `ddl-auto: validate`. Toute évolution du schéma = un nouveau fichier `V<n>__<description>.sql`, jamais la

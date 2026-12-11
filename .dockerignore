@@ -1,0 +1,11 @@
+# Contexte de build Docker : uniquement les sources Maven.
+**/target/
+.git/
+.idea/
+.vscode/
+*.iml
+.env
+*.log
+infra/
+contracts/
+docs/
