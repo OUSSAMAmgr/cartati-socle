@@ -124,6 +124,16 @@ for i in 1 2 3 4 5; do curl -s -X POST $GW/api/auth/login -H 'Content-Type: appl
   d'empreinte SHA-256 uniquement. `POST /api/auth/logout` le révoque ; bloquer un compte révoque ses sessions
   (l'access token en cours expire au plus tard 15 min après).
 
+## Routes de la gateway (`gateway-service/application.yml`, vérifiées par `GatewayRoutesTest`)
+| Préfixe | Service (Eureka) | Usage |
+|---|---|---|
+| `/api/auth/**`, `/api/users/**`, `/.well-known/jwks.json` | `user-service` | connexion, utilisateurs, clés publiques |
+| `/api/switch/**` | `switch-service` (équipe B) | console du switch (journal, mode panne) |
+| `/api/issuer/**` | `issuer-service` (équipe C) | back-office émetteur, app porteur (cartes, SMS simulés) |
+
+Les appels entre services (A→B, B→C) ne passent pas par la gateway (réseau interne, jeton de service) ; chaque
+service revérifie les rôles. Ajouter une route = un commit dans ce dépôt.
+
 ## Règles de sécurité
 - **Identité = JWT uniquement** (lot L04). L'ancien en-tête `X-User-Id` (déclaré par l'appelant, donc
   falsifiable) n'est plus lu. La **gateway** valide le jeton (401/403 avant tout service), **supprime** tout
