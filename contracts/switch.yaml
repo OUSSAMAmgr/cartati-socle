@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: CARTATI Switch API (équipe B, switch interbancaire)
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Switch interbancaire : routage de chaque demande vers l'émetteur selon le BIN (6 premiers chiffres),
     journal de toutes les transactions, timeout et reversal automatique, anti-fraude, mode panne.
@@ -65,8 +65,12 @@ paths:
         2. Paiement WALLET : détokenise via le token-service (cryptogramme à usage unique, ATC croissant) ;
            cryptogramme rejoué ou invalide → `REFUSEE` / `FRAUDE_SUSPECTEE`, sans appel à l'émetteur.
         3. Anti-fraude (vélocité, montant inhabituel, pays incohérent) → `REFUSEE` / `FRAUDE_SUSPECTEE`.
-        4. Routage par BIN ; BIN inconnu → 422 `BIN_INCONNU`.
-        5. Appel de l'émetteur (5 s max, circuit breaker et bulkhead par émetteur).
+        4. Routage par BIN ; BIN inconnu → 422 `BIN_INCONNU` (rien n'est journalisé).
+        5. Appel de l'émetteur (5 s max, circuit breaker et bulkhead par émetteur). Issue :
+           réponse de l'émetteur → sa décision ; pas de réponse à temps ou réponse ambiguë (coupure, 409 de
+           l'émetteur) → `EN_ATTENTE` / `ISSUER_TIMEOUT` et reversal ; demande non délivrée (circuit ouvert,
+           bulkhead plein, connexion refusée, 5xx) → `REFUSEE` / `BANQUE_INDISPONIBLE` ; carte inconnue de
+           l'émetteur (404 `CARTE_INCONNUE`) → `REFUSEE` / `FRAUDE_SUSPECTEE`.
 
         Rôle : service (acquéreur).
       x-timeout-ms: 10000

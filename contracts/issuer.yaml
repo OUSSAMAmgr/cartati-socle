@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: CARTATI Issuer API (équipe C, banque émettrice)
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Banque du porteur : décision d'autorisation, OTP (3D Secure simplifié), reversals, captures,
     remboursements, boîte SMS simulée.
@@ -69,8 +69,11 @@ paths:
         `pendingReason: OTP_REQUIRED` ; un OTP est envoyé dans la boîte SMS simulée. La provision n'est posée
         qu'après la vérification de l'OTP.
 
-        Si un reversal a déjà été reçu pour ce `transactionId` (pierre tombale), la réponse est `REFUSEE`
-        sans débit. Rôle requis : service (switch). `x-timeout-ms` : budget de réponse.
+        Si un reversal a déjà été reçu pour ce `transactionId` (pierre tombale), la réponse est `REFUSEE` /
+        `BANQUE_INDISPONIBLE` sans débit. Carte inconnue → 404 `CARTE_INCONNUE` ; CVV ou date d'expiration
+        faux → `REFUSEE` / `FRAUDE_SUSPECTEE` (contrôlés avant le blocage). CVV obligatoire hors WALLET.
+        En-tête `X-Transaction-Id` ou `Idempotency-Key` différent du `transactionId` du corps → 400.
+        Rôle requis : service (switch). `x-timeout-ms` : budget de réponse.
       x-timeout-ms: 5000
       parameters:
         - $ref: '#/components/parameters/XTransactionId'
@@ -134,7 +137,8 @@ paths:
       summary: (Ré)envoyer un OTP pour une autorisation en attente
       description: |
         Génère un nouvel OTP à 6 chiffres (hashé en base, durée de vie 5 min, 3 essais) et le dépose dans la
-        boîte SMS simulée. L'ancien OTP est invalidé. Rôle : service.
+        boîte SMS simulée. L'ancien OTP est invalidé. Un renvoi ne rend pas d'essai : les 3 essais valent
+        pour toute la transaction. Rôle : service.
       x-timeout-ms: 5000
       parameters:
         - $ref: '#/components/parameters/XTransactionId'
