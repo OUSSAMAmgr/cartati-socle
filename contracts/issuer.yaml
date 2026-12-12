@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: CARTATI Issuer API (équipe C, banque émettrice)
-  version: 1.1.0
+  version: 1.2.0
   description: |
     Banque du porteur : décision d'autorisation, OTP (3D Secure simplifié), reversals, captures,
     remboursements, boîte SMS simulée.
@@ -206,8 +206,9 @@ paths:
       summary: Annuler une autorisation (timeout, réponse perdue, annulation commerçant)
       description: |
         Libère la provision (ledger RELEASE) et passe la transaction à ANNULEE. Idempotent.
-        Le même message arrive aussi par Kafka (topic `payment.reversal`) ; ce point d'entrée HTTP sert de
-        voie synchrone (annulation commerçant) et de secours.
+        Le même message arrive aussi par Kafka (topic `payment.reversal`, voir `events.yaml`) ; ce point d'entrée
+        HTTP sert de voie synchrone (annulation commerçant) et de secours. Les deux voies produisent le même
+        résultat et publient le même accusé (`PaymentStatusChanged`, `source: ISSUER`, sur `payment.status`).
 
         `transactionId` inconnu : une **pierre tombale** est enregistrée (`result: TOMBSTONED`) et une
         autorisation arrivant ensuite avec cet identifiant sera refusée sans débit.
@@ -665,8 +666,9 @@ components:
           type: string
           enum: [RELEASED, ALREADY_REVERSED, NOTHING_TO_RELEASE, TOMBSTONED]
           description: |
-            RELEASED : provision libérée ; ALREADY_REVERSED : doublon ; NOTHING_TO_RELEASE : la transaction
-            était REFUSEE ; TOMBSTONED : transaction inconnue, pierre tombale posée.
+            RELEASED : provision libérée ; ALREADY_REVERSED : doublon ; NOTHING_TO_RELEASE : rien de provisionné
+            (transaction REFUSEE, ou EN_ATTENTE d'un OTP et désormais ANNULEE) ; TOMBSTONED : transaction
+            inconnue, pierre tombale posée (`status: ANNULEE`).
         status:
           $ref: '#/components/schemas/TransactionStatus'
         processedAt:
