@@ -191,12 +191,49 @@ montants en `Long` + `@NotNull @Positive` dans les DTO, règles de rôle par `@P
 
 Tests d'un service : `spring-security-test`, `mockMvc.perform(get(...).with(jwt().authorities(new SimpleGrantedAuthority("ROLE_MERCHANT"))))`.
 
+### Kafka : outbox, consommateurs idempotents, DLT (`com.cartati.commons.kafka`, lot L10)
+Actif dès que le service dépend de `spring-kafka` (dépendance optionnelle de commons) ; l'outbox en plus s'il a
+une base (`JdbcTemplate`). Messages et topics : contrat `contracts/events.yaml`.
+
+| Élément | Rôle |
+|---|---|
+| `CartatiKafkaAutoConfiguration` | Producteur **`acks=all` + `enable.idempotence=true` imposés** ; consommateur `auto.offset.reset=earliest`, offsets validés après traitement ; `DefaultErrorHandler` : `retry.attempts` reprises puis `<topic>.DLT`, `InvalidEventException` → DLT sans reprise |
+| `OutboxWriter.enqueue(topic, event)` | INSERT dans `outbox_events` **dans la transaction métier** (`MANDATORY`) : état et événement validés ou annulés ensemble |
+| `OutboxRelay` | Publie les lignes non publiées dans l'ordre (`FOR UPDATE SKIP LOCKED`, sûr à plusieurs répliques), attend l'accusé, marque `published_at` ; en échec : `attempts`, `last_error`, reprise au tour suivant ; purge après `retention` |
+| `ProcessedEvents.firstDelivery(eventId, consumer)` | `INSERT ... ON CONFLICT DO NOTHING` dans la transaction du traitement : un doublon (livraison « au moins une fois ») ne refait rien |
+| `CartatiEvent`, `CartatiTopics`, `KafkaHeaders` | Contrat d'un événement (`eventId`, `eventType`, `transactionId` = clé du message) ; noms des topics et `declare(...)` (topic + DLT, le broker refuse l'auto-création) ; en-têtes `eventId`, `eventType`, `X-Transaction-Id` |
+
+| Propriété (`cartati.kafka.*`) | Défaut | Usage |
+|---|---|---|
+| `outbox.relay-enabled` | `true` | `false` dans les tests sans Kafka (les événements restent en base, vérifiables) |
+| `outbox.poll-interval` / `batch-size` / `send-timeout` / `retention` | `500ms` / `100` / `10s` / `7d` | relais |
+| `topics.partitions` / `topics.replicas` | `6` / `1` | topics déclarés par `CartatiTopics.declare` |
+| `retry.attempts` / `retry.backoff` | `3` / `1s` | reprises avant le DLT |
+
+Tables à créer par la migration Flyway du service (même DDL partout) :
+```sql
+CREATE TABLE outbox_events (
+    id UUID PRIMARY KEY, topic VARCHAR(100) NOT NULL, message_key VARCHAR(100) NOT NULL,
+    event_type VARCHAR(60) NOT NULL, transaction_id UUID NOT NULL, payload TEXT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL, published_at TIMESTAMP WITH TIME ZONE,
+    attempts INTEGER NOT NULL, last_error VARCHAR(500));
+CREATE INDEX ix_outbox_events_pending ON outbox_events (created_at) WHERE published_at IS NULL;
+CREATE TABLE processed_events (
+    event_id UUID NOT NULL, consumer VARCHAR(64) NOT NULL, processed_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    PRIMARY KEY (event_id, consumer));
+```
+Consommateur type : `@KafkaListener` → lecture du JSON (`InvalidEventException` si illisible) → service
+`@Transactional` qui appelle `processedEvents.firstDelivery(...)` puis applique l'effet métier (et publie ses
+propres événements par `OutboxWriter`), avec `TransactionContext.open(transactionId)` pour le MDC.
+
 ## Tests
 ```bash
 mvn -q verify
 ```
 - `cartati-commons` : tests unitaires (Money, machine à états, Luhn, masquage) et
-  `CartatiCommonsAutoConfigurationTest` (montant `12.5` → 400, `X-Transaction-Id` → MDC, logs sans PAN ni CVV).
+  `CartatiCommonsAutoConfigurationTest` (montant `12.5` → 400, `X-Transaction-Id` → MDC, logs sans PAN ni CVV) ;
+  `OutboxKafkaIntegrationTest` (PostgreSQL + Kafka Testcontainers : outbox validée/annulée, en-têtes, doublon
+  traité une fois, message illisible → DLT, broker absent → événement repris).
 - `UserServiceTest`, `AuthServiceTest` : unitaires (Mockito).
 - `AuthFlowIntegrationTest` : parcours complet admin → agent → client.
 - `LoginLockoutIntegrationTest` : 5 échecs → blocage, remise à zéro, piège `@Transactional`
