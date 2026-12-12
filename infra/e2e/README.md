@@ -85,3 +85,10 @@ Les 4 contrats de `contracts/` (source de vérité, montés en lecture seule), s
 origine que l'API : « Try it out » passe par la gateway sans ouvrir de CORS. Choisir le serveur
 `http://localhost:8080`, puis « Authorize » avec un `accessToken` (`POST /api/auth/login`). Parcours de
 démonstration : `POST /api/acquirer/payments` (commerçant) puis `GET /api/switch/transactions/{id}` (admin).
+
+## `capture.sh` : capture, annulation, remboursements et relevé (lot L13)
+Capture partielle (le reste de la provision est libéré), capture rejouée sans second débit et 409 pour un autre
+montant ; remboursements partiels jusqu'au total (REMBOURSEE), rejoués sans second crédit, 422 au-delà ;
+annulation d'un paiement autorisé (provision libérée) et 409 sur les transitions interdites. Critère du lot :
+6 remboursements de 30,00 MAD lancés en même temps sur 100,00 MAD capturés → exactement 3 acceptés. Relevé du
+jour en JSON (totaux, remboursé, net) et en CSV (une ligne par paiement, PAN masqué). Journaux sans PAN complet.
