@@ -23,13 +23,17 @@ import okhttp3.mockwebserver.RecordedRequest;
 
 /**
  * Rate limiting contre un vrai Redis (Testcontainers, même image que l'environnement commun).
- * Seaux minuscules pour le test : 3 requêtes de rafale par utilisateur, 2 par IP sur /api/auth/**,
- * rechargés à 1 jeton par seconde.
+ * Seaux minuscules pour le test : 3 requêtes de rafale par utilisateur, 2 par IP sur /api/auth/**.
+ * Chaque requête coûte 100 jetons et le seau en regagne 1 par seconde : il faut 100 s pour retrouver une
+ * requête, donc une machine lente (CI) ne recharge jamais le seau pendant le test. Le passage du temps est
+ * simulé en reculant l'horodatage du seau dans Redis, jamais par une attente.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "eureka.client.enabled=false",
-        "cartati.rate-limit.api.replenish-rate=1", "cartati.rate-limit.api.burst-capacity=3",
-        "cartati.rate-limit.auth.replenish-rate=1", "cartati.rate-limit.auth.burst-capacity=2"})
+        "cartati.rate-limit.api.replenish-rate=1", "cartati.rate-limit.api.burst-capacity=300",
+        "cartati.rate-limit.api.requested-tokens=100",
+        "cartati.rate-limit.auth.replenish-rate=1", "cartati.rate-limit.auth.burst-capacity=200",
+        "cartati.rate-limit.auth.requested-tokens=100"})
 @Testcontainers(disabledWithoutDocker = true)
 class GatewayRateLimitTest {
 
@@ -99,15 +103,25 @@ class GatewayRateLimitTest {
     }
 
     @Test
-    void bucket_refills_over_time() throws InterruptedException {
-        String token = TOKENS.user(UUID.randomUUID(), "CLIENT");
+    void bucket_refills_over_time() throws Exception {
+        UUID userId = UUID.randomUUID();
+        String token = TOKENS.user(userId, "CLIENT");
         for (int i = 0; i < 4; i++) {
             getAs(token);
         }
         getAs(token).expectStatus().isEqualTo(429);
 
-        Thread.sleep(1_500);
+        // 150 s « passent » pour ce seau seulement : 150 jetons regagnés, soit une requête (100 jetons)
+        travelInTime("request_rate_limiter.{sub:" + userId + "}.timestamp", 150);
         getAs(token).expectStatus().isOk();
+        getAs(token).expectStatus().isEqualTo(429);
+    }
+
+    /** Recule l'horodatage de dernière recharge du seau (secondes, écrit par le script Lua de la gateway). */
+    private static void travelInTime(String timestampKey, long seconds) throws Exception {
+        String last = REDIS.execInContainer("redis-cli", "GET", timestampKey).getStdout().trim();
+        long past = Long.parseLong(last) - seconds;
+        REDIS.execInContainer("redis-cli", "SET", timestampKey, Long.toString(past), "KEEPTTL");
     }
 
     @Test
