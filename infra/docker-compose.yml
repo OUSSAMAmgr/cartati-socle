@@ -418,6 +418,29 @@ services:
         limits:
           memory: 256M
 
+  # Démonstration des contrats sans front (jalon 1) : http://localhost:8080/swagger/ via Nginx.
+  #   docker compose --profile demo up -d swagger-ui
+  # « Authorize » : coller un accessToken (POST /api/auth/login) ; choisir le serveur http://localhost:8080.
+  swagger-ui:
+    <<: *restart
+    image: swaggerapi/swagger-ui:v5.17.14
+    profiles: [demo]
+    environment:
+      BASE_URL: /swagger
+      URLS: >-
+        [{"url":"specs/acquirer.yaml","name":"A · acquirer-service"},
+        {"url":"specs/switch.yaml","name":"B · switch-service"},
+        {"url":"specs/issuer.yaml","name":"C · issuer-service"},
+        {"url":"specs/token.yaml","name":"B · token-service"}]
+      PERSIST_AUTHORIZATION: "true"
+    # Les contrats de ce dépôt (source de vérité), en lecture seule
+    volumes: [../contracts:/usr/share/nginx/html/specs:ro]
+    networks: [backend]
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+
   # Docker relance un conteneur qui s'arrête (restart), mais pas un conteneur vivant devenu « unhealthy »
   # (processus bloqué, pool épuisé...). autoheal surveille les conteneurs étiquetés autoheal=true et les relance.
   autoheal:
