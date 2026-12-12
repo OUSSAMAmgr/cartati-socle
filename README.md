@@ -202,6 +202,47 @@ mvn -q verify
 - `LoginLockoutIntegrationTest` : 5 échecs → blocage, remise à zéro, piège `@Transactional`
   (le compteur survit à l'exception grâce à `noRollbackFor`), 10 tentatives concurrentes → compteur = 10.
 
+- `GatewayRateLimitTest` : seaux Redis réels ; chaque requête coûte 100 jetons pour 1 jeton/s regagné, et la
+  recharge est simulée en reculant l'horodatage du seau : aucun résultat ne dépend de la vitesse de la machine.
+
+## CI/CD (GitHub Actions)
+`.github/workflows/ci.yml` (PR, push sur `develop` et `main`) :
+
+| Job | Quand | Rôle |
+|---|---|---|
+| `build` | toujours | `mvn verify` (Testcontainers sur le Docker du runner) |
+| `lint` | toujours | `actionlint` (workflows) et `shellcheck` (scripts) |
+| `contracts` | toujours | lint Redocly, types communs (`check-common.sh`), **compatibilité** (`check-compat.sh`) |
+| `publish-commons` | push | `cartati-commons` (et le pom parent) sur GitHub Packages |
+| `images` | push | discovery, gateway, user → `ghcr.io/<owner>/<service>:<sha>` + `develop` ou `latest` |
+| `tag-contracts` | push `main` | pose `contracts-v<contracts/VERSION>` si ce tag n'existe pas |
+| `deploy` | push `main` | appelle `deploy.yml` (composante `socle`, tag = SHA) |
+
+**Compatibilité des contrats** (`contracts/check-compat.sh`, bloquant) : chaque spec est comparée à celle du
+dernier tag `contracts-v*` par `openapi-diff`. Refusé : un contrat modifié sans changer `contracts/VERSION`,
+ou un changement cassant (endpoint retiré, champ requis ajouté, type changé...) sans nouvelle version
+**majeure**. Exemple : `contracts/check-compat.sh contracts-v1.0.0` refuse la v1.1 (le type de `userId`
+a changé, accepté en mineure au L08, avant la CI).
+
+**Déploiement** (`.github/workflows/deploy.yml`) : SSH vers le serveur de l'environnement commun puis
+`infra/scripts/deploy.sh <socle|equipe-a|equipe-b|equipe-c> <tag>` : écrit le tag dans `infra/.env`
+(`SOCLE_TAG`, `EQUIPE_X_TAG`), `docker compose pull` puis `up -d --wait` ; si les conteneurs ne deviennent
+pas « healthy », l'ancien tag est remis et redéployé (retour arrière), et le job échoue. Déclenché par la CI du
+socle, par celle des équipes (`repository_dispatch` de type `deploy`) ou à la main (`workflow_dispatch`).
+Un seul déploiement à la fois (`concurrency`). Environnement GitHub `commun` :
+
+| Secret / variable | Rôle |
+|---|---|
+| `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` | Connexion SSH (sans `DEPLOY_HOST` : déploiement ignoré) |
+| `DEPLOY_KNOWN_HOSTS` | Empreinte du serveur (`ssh-keyscan`), pas de `StrictHostKeyChecking=no` |
+| `GHCR_READ_TOKEN` | Jeton `read:packages` : le serveur tire les images privées |
+| variable `DEPLOY_DIR` | Clone de `cartati-socle` sur le serveur (défaut `/opt/cartati/cartati-socle`) |
+
+Sur le serveur, `infra/.env` contient `REGISTRY=ghcr.io/<owner>` et les secrets de la stack. En local :
+`DEPLOY_PULL=0 infra/scripts/deploy.sh equipe-c latest` démarre l'image construite localement.
+Vérifier les workflows avant un push :
+`docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7` (sous Git Bash : `MSYS_NO_PATHCONV=1`).
+
 ## Workflow Git
 `main` (fin de sprint, tag `sprint-N`) · `develop` (intégration) · une fonctionnalité = une branche
 `feature/CFL-<n>-<slug>` = un commit `CFL-<n> <description>`, fusionnée en `--no-ff` dans `develop`.

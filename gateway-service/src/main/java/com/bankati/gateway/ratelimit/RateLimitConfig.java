@@ -17,11 +17,15 @@ public class RateLimitConfig {
     @Bean
     @Primary
     RedisRateLimiter apiRateLimiter(RateLimitProperties properties) {
-        return new RedisRateLimiter(properties.api().replenishRate(), properties.api().burstCapacity());
+        return limiter(properties.api());
     }
 
     @Bean
     RedisRateLimiter authRateLimiter(RateLimitProperties properties) {
-        return new RedisRateLimiter(properties.auth().replenishRate(), properties.auth().burstCapacity());
+        return limiter(properties.auth());
+    }
+
+    private static RedisRateLimiter limiter(RateLimitProperties.Limit limit) {
+        return new RedisRateLimiter(limit.replenishRate(), limit.burstCapacity(), limit.requestedTokens());
     }
 }

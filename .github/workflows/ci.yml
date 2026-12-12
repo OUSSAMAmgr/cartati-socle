@@ -1,0 +1,175 @@
+# Pipeline du socle (cellule DevOps) : build → tests → contrats → publication de cartati-commons →
+# images GHCR → tag des contrats → déploiement de l'environnement commun.
+# - Pull Request : build, tests et contrôles des contrats seulement (rien n'est publié).
+# - Push sur develop : publie commons (SNAPSHOT) et les images (tags <sha> et develop).
+# - Push sur main : idem (tags <sha> et latest), pose le tag contracts-vX.Y.Z, puis déploie le socle.
+name: CI socle
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Une PR mise à jour annule son ancien build ; un push sur develop/main va toujours au bout.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build et tests (mvn verify)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      # Testcontainers (PostgreSQL, Redis) utilise le Docker du runner
+      - name: mvn verify
+        run: mvn -B -ntp verify
+      - name: Rapports de tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: "**/target/surefire-reports/"
+          retention-days: 7
+
+  lint:
+    name: Workflows et scripts (actionlint, shellcheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      # actionlint vérifie aussi, avec shellcheck, les scripts « run: » des workflows
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+      - name: shellcheck
+        run: shellcheck -x infra/e2e/*.sh infra/scripts/*.sh contracts/*.sh
+
+  contracts:
+    name: Contrats OpenAPI (lint, types communs, compatibilité)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # tags contracts-v* nécessaires à la comparaison
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Lint (redocly.yaml)
+        run: npx --yes @redocly/cli@1 lint contracts/*.yaml
+      - name: Types communs identiques dans les 4 contrats
+        run: contracts/check-common.sh
+      # Bloquant : un changement cassant exige une nouvelle version majeure dans contracts/VERSION
+      - name: Compatibilité avec le dernier tag (openapi-diff)
+        run: contracts/check-compat.sh
+
+  publish-commons:
+    name: Publication de cartati-commons (GitHub Packages)
+    if: github.event_name == 'push'
+    needs: [build, lint, contracts]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          server-id: github
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
+      # -am : publie aussi le pom parent (com.cardflow:Bankati), dont commons hérite
+      - name: mvn deploy
+        run: >-
+          mvn -B -ntp deploy -pl cartati-commons -am -DskipTests
+          -DaltDeploymentRepository=github::https://maven.pkg.github.com/${{ github.repository }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  images:
+    name: Image ${{ matrix.service }} (GHCR)
+    if: github.event_name == 'push'
+    needs: [build, lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        service: [discovery-service, gateway-service, user-service]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nom du registre (GHCR exige des minuscules)
+        run: echo "REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.service }}/Dockerfile
+          push: true
+          # Tag immuable = SHA du commit (c'est lui qu'on déploie) ; tag mobile = branche
+          tags: |
+            ${{ env.REGISTRY }}/${{ matrix.service }}:${{ github.sha }}
+            ${{ env.REGISTRY }}/${{ matrix.service }}:${{ github.ref_name == 'main' && 'latest' || 'develop' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  tag-contracts:
+    name: Tag contracts-vX.Y.Z
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [contracts]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Poser le tag si cette version n'est pas encore publiée
+        run: |
+          tag="contracts-v$(tr -d '[:space:]' < contracts/VERSION)"
+          if git rev-parse --verify --quiet "refs/tags/$tag" > /dev/null; then
+            echo "$tag existe déjà : rien à publier."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "Contrats $tag"
+          git push origin "$tag"
+          echo "::notice::Contrats publiés sous $tag : les équipes peuvent l'épingler dans contracts.version"
+
+  deploy:
+    name: Déploiement du socle
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [images, publish-commons, tag-contracts]
+    uses: ./.github/workflows/deploy.yml
+    with:
+      component: socle
+      tag: ${{ github.sha }}
+    secrets: inherit
