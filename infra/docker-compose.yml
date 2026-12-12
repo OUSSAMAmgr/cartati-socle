@@ -231,6 +231,11 @@ services:
       CARTATI_SERVICEAUTH_CLIENTID: issuer-service
       CARTATI_SERVICEAUTH_CLIENTSECRET: ${ISSUER_CLIENT_SECRET:?ISSUER_CLIENT_SECRET manquant dans .env}
       CARTATI_SERVICEAUTH_TOKENURI: http://user-service:8081/api/auth/token
+      # Protection du PAN au repos (AES-256-GCM) et recherche par empreinte (HMAC-SHA256) : 32 octets en base64
+      PAN_ENCRYPTION_KEY: ${PAN_ENCRYPTION_KEY:?PAN_ENCRYPTION_KEY manquant dans .env}
+      PAN_HMAC_KEY: ${PAN_HMAC_KEY:?PAN_HMAC_KEY manquant dans .env}
+      # BIN des cartes émises par la banque (routage du switch)
+      ISSUER_BIN: ${ISSUER_BIN:-453210}
     depends_on: *team-deps
 
   # -------------------------------------------------------------------------------------------
