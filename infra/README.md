@@ -30,6 +30,7 @@ docker compose down               # arrêt (les volumes sont conservés ; -v pou
 | `prometheus` | prom/prometheus:v2.55.1 | 127.0.0.1:9090 | Découvre les cibles **par Eureka** (toutes les répliques) |
 | `grafana` | grafana/grafana:11.3.0 | 127.0.0.1:3000 | Sources Prometheus et Jaeger provisionnées (dashboards : L16) |
 | `autoheal` | willfarrell/autoheal:1.2.0 | – | Relance les conteneurs `unhealthy` étiquetés `autoheal=true` |
+| `swagger-ui` | swaggerapi/swagger-ui:v5.17.14 (profil `demo`) | – (Nginx `/swagger/`) | Contrats de `contracts/`, « Try it out » via la gateway |
 
 Seul Nginx écoute sur toutes les interfaces ; les autres ports sont liés à `127.0.0.1`.
 
@@ -78,6 +79,14 @@ COMPOSE_PROFILES=equipe-c docker compose up -d --build       # ou dans .env
   ```
 - Variables fournies : `EUREKA_URL`, `EUREKA_INSTANCE_PREFER_IP_ADDRESS`, `DB_URL`/`DB_USERNAME`/`DB_PASSWORD`,
   `SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:19092`, `SPRING_DATA_REDIS_HOST/PASSWORD`, `OTEL_EXPORTER_OTLP_ENDPOINT`.
+
+## Déploiement et scénarios e2e
+- `scripts/deploy.sh <socle|equipe-a|equipe-b|equipe-c> <tag>` : écrit le tag dans `.env`, `docker compose pull`
+  puis `up -d --wait`, retour arrière automatique si le service ne devient pas « healthy » (appelé en SSH par la
+  CI, voir le README du dépôt). Images construites localement : `DEPLOY_PULL=0 scripts/deploy.sh equipe-c latest`.
+- `e2e/run-all.sh` : scénarios HTTP de bout en bout (jalon 1 : paiement accepté, chaque refus, OTP, doublon,
+  panne de l'émetteur) ; voir `e2e/README.md`.
+- Démonstration des contrats : `docker compose --profile demo up -d swagger-ui` → http://localhost:8080/swagger/.
 
 ## Développement d'une équipe contre l'environnement commun
 Une équipe lance son service sur l'hôte (`mvn spring-boot:run`) avec ses dépendances locales
