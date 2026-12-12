@@ -191,6 +191,8 @@ services:
       CARTATI_SERVICEAUTH_CLIENTID: switch-service
       CARTATI_SERVICEAUTH_CLIENTSECRET: ${SWITCH_CLIENT_SECRET:?SWITCH_CLIENT_SECRET manquant dans .env}
       CARTATI_SERVICEAUTH_TOKENURI: http://user-service:8081/api/auth/token
+      # Anti-fraude (L11) : clé HMAC de l'empreinte de carte des compteurs Redis (jamais de PAN dans Redis)
+      SWITCH_CARD_HASH_KEY: ${SWITCH_CARD_HASH_KEY:?SWITCH_CARD_HASH_KEY manquant dans .env}
     depends_on: *team-deps
 
   token-service:
