@@ -9,7 +9,8 @@ docker compose up -d --wait                          # socle
 for c in equipe-c equipe-b equipe-a; do               # services d'équipe (images locales : DEPLOY_PULL=0)
   DEPLOY_PULL=0 scripts/deploy.sh "$c" latest
 done
-E2E_ADMIN_PASSWORD='<mot de passe actuel de l admin>' e2e/run-all.sh
+E2E_ADMIN_PASSWORD='<mot de passe actuel de l admin>' e2e/run-all.sh            # jalon1, reversal, fraude
+E2E_ADMIN_PASSWORD='<mot de passe actuel de l admin>' e2e/run-all.sh --faults   # + mode panne (~5 min de plus)
 ```
 
 | Variable | Défaut | Rôle |
@@ -49,8 +50,32 @@ Fonctions de paiement et préparation partagées avec `jalon1.sh` (`lib.sh`, `pr
 | Doublon | même requête après coup : première réponse rejouée (202), statut ANNULEE, aucun débit |
 | Normal | nouveau paiement AUTORISEE, débit unique ; aucun PAN complet dans les logs de A, B, C |
 
-Les lots suivants ajoutent leurs scénarios à `run-all.sh` (mode panne, remboursements, réconciliation),
-chacun rejoué avec chaque mode panne au lot L17.
+## `fraude.sh` : anti-fraude du switch (lot L11)
+Seuils supposés : défauts du switch (10 000,00 MAD, 20 demandes par carte et par minute, 1 h entre deux pays).
+
+| Règle | Vérifié |
+|---|---|
+| Montant inhabituel | 10 000,01 MAD → 201 `REFUSEE FRAUDE_SUSPECTEE`, journal du switch idem, solde intact ; montant normal ensuite accepté |
+| Pays incohérent | carte payée au Maroc puis chez un commerçant français → refus, solde intact ; le refus ne « déplace » pas la carte (paiement au Maroc toujours accepté) |
+| Vélocité | 20 paiements autorisés, le 21e refusé ; seuls les autorisés sont débités ; une autre carte n'est pas touchée |
+| Données | aucun PAN dans les logs de A, B, C ni dans les clés Redis `cartati:switch:fraud:*` (empreinte HMAC) |
+
+## `faults.sh` : mode panne du switch (lot L11, `run-all.sh --faults`)
+Un utilisateur TEACHER est créé ; les pannes sont toujours levées en fin de script (`trap`). Après chaque panne,
+2 s d'attente (les répliques du switch relisent les pannes chaque seconde).
+
+| Panne | Vérifié |
+|---|---|
+| Accès | MERCHANT et ADMIN : 403 `FORBIDDEN_OPERATION` à l'injection ; ADMIN lit (200) ; SLOW_BANK sans délai ou émetteur inconnu : 400 `MODE_PANNE_INVALIDE` |
+| `SLOW_BANK` 1,5 s | 201 `AUTORISEE` en ≥ 1,5 s, débit unique |
+| `SLOW_BANK` 8 s | 202 `EN_ATTENTE ISSUER_TIMEOUT` en ≤ 12 s ; la demande n'est jamais partie : reversal → pierre tombale chez C → ANNULEE chez A, journal `ANNULEE ACKNOWLEDGED`, solde et provision intacts |
+| `LOST_RESPONSE` | C provisionne mais la réponse se perd : 202 `EN_ATTENTE`, reversal → provision libérée, ANNULEE, solde et provision intacts |
+| `DUPLICATE_MESSAGE` | POS : AUTORISEE, débité une fois ; e-commerce : un seul SMS d'OTP, OTP validé, débité une fois ; journal du switch : « même décision rejouée », aucune décision divergente |
+| `durationSeconds` | panne listée avec `expiresAt`, plus listée après l'échéance |
+| `BANK_DOWN` | 12 refus `BANQUE_INDISPONIBLE`, circuit ouvert (journal du switch), solde intact ; `ALL`/`NONE` puis 10 s : paiements de nouveau AUTORISEE |
+
+Les lots suivants ajoutent leurs scénarios à `run-all.sh` (remboursements, réconciliation), chacun rejoué avec
+chaque mode panne au lot L17.
 
 ## Démonstration Swagger UI
 ```bash
