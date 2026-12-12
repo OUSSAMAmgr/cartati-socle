@@ -3,7 +3,8 @@
 # Les appels passent tous par Nginx (point d'entrée public), donc par la gateway, comme un vrai client.
 # shellcheck disable=SC2034 # variables lues par les scripts qui sourcent ce fichier
 
-E2E_BASE_URL="${E2E_BASE_URL:-http://localhost:8080}"
+# 127.0.0.1 plutôt que localhost : pas de tentative IPv6 (::1), que Docker Desktop laisse parfois sans réponse
+E2E_BASE_URL="${E2E_BASE_URL:-http://127.0.0.1:8080}"
 E2E_INFRA_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 PASSED=0
@@ -55,7 +56,11 @@ http() {
   [ -n "$body" ] && args+=(-H 'Content-Type: application/json' --data-binary "$body")
   local h
   for h in "$@"; do args+=(-H "$h"); done
-  HTTP_STATUS="$(curl "${args[@]}" || echo 000)"
+  # Fichiers vidés avant l'appel : un échec réseau ne doit pas montrer la réponse de la requête précédente.
+  rm -f "$E2E_TMP/body" "$E2E_TMP/headers"
+  # Échec réseau (refus, délai) : curl écrit lui-même 000 pour %{http_code} et sort en erreur.
+  HTTP_STATUS="$(curl "${args[@]}")" || true
+  HTTP_STATUS="${HTTP_STATUS:-000}"
   HTTP_BODY="$(cat "$E2E_TMP/body" 2>/dev/null || true)"
   HTTP_HEADERS="$(tr -d '\r' < "$E2E_TMP/headers" 2>/dev/null || true)"
 }

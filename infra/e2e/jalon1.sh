@@ -4,7 +4,7 @@
 #
 # Prérequis : stack commune démarrée avec les 3 services d'équipe (voir infra/e2e/README.md).
 # Variables :
-#   E2E_BASE_URL        défaut http://localhost:8080 (Nginx)
+#   E2E_BASE_URL        défaut http://127.0.0.1:8080 (Nginx)
 #   E2E_ADMIN_PHONE     défaut ADMIN_PHONE de infra/.env, sinon 0600000000
 #   E2E_ADMIN_PASSWORD  défaut ADMIN_PASSWORD de infra/.env (mot de passe ACTUEL de l'admin)
 #   E2E_SKIP_OUTAGE=1   ne pas arrêter issuer-service (scénario BANQUE_INDISPONIBLE, ~1 min)
