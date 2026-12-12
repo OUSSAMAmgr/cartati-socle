@@ -58,6 +58,13 @@ cartati:
     access-token-ttl: 15m
     refresh-token-ttl: 8h
     private-key: ${JWT_PRIVATE_KEY:}
+    # Jetons de service (client credentials, POST /api/auth/token) : secret ≥ 32 caractères, sinon client inactif
+    service-token-ttl: 5m
+    service-clients:
+      acquirer-service: ${ACQUIRER_CLIENT_SECRET:}
+      switch-service: ${SWITCH_CLIENT_SECRET:}
+      token-service: ${TOKEN_CLIENT_SECRET:}
+      issuer-service: ${ISSUER_CLIENT_SECRET:}
   # Validation des JWT (cartati-commons). user-service vérifie avec sa propre clé (JwtConfig.jwtDecoder).
   security:
     jwt:
@@ -67,6 +74,7 @@ cartati:
       - /api/auth/login
       - /api/auth/refresh
       - /api/auth/logout
+      - /api/auth/token
       - /.well-known/jwks.json
     # Jeton valide sans rôle accepté : c'est le seul endpoint ouvert avec un mot de passe provisoire
     authenticated-paths:

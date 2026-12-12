@@ -8,15 +8,10 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.UUID;
+import java.util.Map;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
-import org.springframework.security.oauth2.jwt.JwsHeader;
-import org.springframework.security.oauth2.jwt.JwtClaimsSet;
-import org.springframework.security.oauth2.jwt.JwtEncoder;
-import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,8 +22,7 @@ import com.bankati.user.exception.AccountBlockedException;
 import com.bankati.user.exception.InvalidRefreshTokenException;
 import com.bankati.user.repository.RefreshTokenRepository;
 import com.bankati.user.repository.UserRepository;
-
-import com.nimbusds.jose.jwk.RSAKey;
+import com.cartati.commons.security.CartatiJwt;
 
 /**
  * Émission des jetons d'une session : access token JWT RS256 (court, non révocable, vérifié sans appel réseau
@@ -44,21 +38,17 @@ public class TokenService {
 
     private static final Logger log = LoggerFactory.getLogger(TokenService.class);
 
-    public static final String ROLES_CLAIM = "roles";
-    public static final String PASSWORD_CHANGE_CLAIM = "pwd_change_required";
     private static final int REFRESH_TOKEN_BYTES = 32;
 
-    private final JwtEncoder jwtEncoder;
-    private final String keyId;
+    private final AccessTokenEncoder accessTokenEncoder;
     private final JwtProperties properties;
     private final RefreshTokenRepository refreshTokenRepository;
     private final UserRepository userRepository;
     private final SecureRandom random = new SecureRandom();
 
-    public TokenService(JwtEncoder jwtEncoder, RSAKey jwtSigningKey, JwtProperties properties,
+    public TokenService(AccessTokenEncoder accessTokenEncoder, JwtProperties properties,
                         RefreshTokenRepository refreshTokenRepository, UserRepository userRepository) {
-        this.jwtEncoder = jwtEncoder;
-        this.keyId = jwtSigningKey.getKeyID();
+        this.accessTokenEncoder = accessTokenEncoder;
         this.properties = properties;
         this.refreshTokenRepository = refreshTokenRepository;
         this.userRepository = userRepository;
@@ -120,21 +110,13 @@ public class TokenService {
     }
 
     private String encodeAccessToken(User user, Instant now, Instant expiresAt) {
-        boolean passwordChangeRequired = user.isMustChangePassword();
-        JwtClaimsSet.Builder claims = JwtClaimsSet.builder()
-                .issuer(properties.issuer())
-                .audience(List.of(properties.audience()))
-                .subject(user.getId().toString())
-                .issuedAt(now)
-                .expiresAt(expiresAt)
-                .id(UUID.randomUUID().toString())
-                // Mot de passe provisoire : aucun rôle, donc aucun accès métier nulle part (gateway et services)
-                .claim(ROLES_CLAIM, passwordChangeRequired ? List.of() : List.of(user.getRole().name()));
-        if (passwordChangeRequired) {
-            claims.claim(PASSWORD_CHANGE_CLAIM, true);
+        // Mot de passe provisoire : aucun rôle, donc aucun accès métier nulle part (gateway et services)
+        if (user.isMustChangePassword()) {
+            return accessTokenEncoder.encode(user.getId().toString(), List.of(),
+                    Map.of(CartatiJwt.PASSWORD_CHANGE_CLAIM, true), now, expiresAt);
         }
-        JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).keyId(keyId).build();
-        return jwtEncoder.encode(JwtEncoderParameters.from(header, claims.build())).getTokenValue();
+        return accessTokenEncoder.encode(user.getId().toString(), List.of(user.getRole().name()), Map.of(),
+                now, expiresAt);
     }
 
     private String randomToken() {

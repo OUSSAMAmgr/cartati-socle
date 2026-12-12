@@ -109,6 +109,11 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?ADMIN_PASSWORD manquant dans .env}
       # Clé privée de signature des JWT (la même pour toutes les répliques) : infra/scripts/gen-jwt-key.sh
       JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:?JWT_PRIVATE_KEY manquant dans .env (infra/scripts/gen-jwt-key.sh)}
+      # Secrets des services autorisés à demander un jeton de service (≥ 32 caractères)
+      ACQUIRER_CLIENT_SECRET: ${ACQUIRER_CLIENT_SECRET:?ACQUIRER_CLIENT_SECRET manquant dans .env}
+      SWITCH_CLIENT_SECRET: ${SWITCH_CLIENT_SECRET:?SWITCH_CLIENT_SECRET manquant dans .env}
+      TOKEN_CLIENT_SECRET: ${TOKEN_CLIENT_SECRET:?TOKEN_CLIENT_SECRET manquant dans .env}
+      ISSUER_CLIENT_SECRET: ${ISSUER_CLIENT_SECRET:?ISSUER_CLIENT_SECRET manquant dans .env}
     depends_on:
       postgres-users:
         condition: service_healthy
@@ -156,6 +161,10 @@ services:
       DB_URL: jdbc:postgresql://postgres-acquirer:5432/cartati_acquirer
       DB_USERNAME: cartati
       DB_PASSWORD: ${ACQUIRER_DB_PASSWORD:?ACQUIRER_DB_PASSWORD manquant dans .env}
+      # Jeton de service (client credentials) pour ses appels sortants : cartati-commons ServiceTokenProvider
+      CARTATI_SERVICEAUTH_CLIENTID: acquirer-service
+      CARTATI_SERVICEAUTH_CLIENTSECRET: ${ACQUIRER_CLIENT_SECRET:?ACQUIRER_CLIENT_SECRET manquant dans .env}
+      CARTATI_SERVICEAUTH_TOKENURI: http://user-service:8081/api/auth/token
     depends_on: &team-deps
       discovery-service:
         condition: service_healthy
@@ -178,6 +187,10 @@ services:
       DB_URL: jdbc:postgresql://postgres-switch:5432/cartati_switch
       DB_USERNAME: cartati
       DB_PASSWORD: ${SWITCH_DB_PASSWORD:?SWITCH_DB_PASSWORD manquant dans .env}
+      # Jeton de service (client credentials) pour ses appels sortants : cartati-commons ServiceTokenProvider
+      CARTATI_SERVICEAUTH_CLIENTID: switch-service
+      CARTATI_SERVICEAUTH_CLIENTSECRET: ${SWITCH_CLIENT_SECRET:?SWITCH_CLIENT_SECRET manquant dans .env}
+      CARTATI_SERVICEAUTH_TOKENURI: http://user-service:8081/api/auth/token
     depends_on: *team-deps
 
   token-service:
@@ -194,6 +207,10 @@ services:
       DB_URL: jdbc:postgresql://postgres-token:5432/cartati_token
       DB_USERNAME: cartati
       DB_PASSWORD: ${TOKEN_DB_PASSWORD:?TOKEN_DB_PASSWORD manquant dans .env}
+      # Jeton de service (client credentials) pour ses appels sortants : cartati-commons ServiceTokenProvider
+      CARTATI_SERVICEAUTH_CLIENTID: token-service
+      CARTATI_SERVICEAUTH_CLIENTSECRET: ${TOKEN_CLIENT_SECRET:?TOKEN_CLIENT_SECRET manquant dans .env}
+      CARTATI_SERVICEAUTH_TOKENURI: http://user-service:8081/api/auth/token
     depends_on: *team-deps
 
   issuer-service:
@@ -210,6 +227,10 @@ services:
       DB_URL: jdbc:postgresql://postgres-issuer:5432/cartati_issuer
       DB_USERNAME: cartati
       DB_PASSWORD: ${ISSUER_DB_PASSWORD:?ISSUER_DB_PASSWORD manquant dans .env}
+      # Jeton de service (client credentials) pour ses appels sortants : cartati-commons ServiceTokenProvider
+      CARTATI_SERVICEAUTH_CLIENTID: issuer-service
+      CARTATI_SERVICEAUTH_CLIENTSECRET: ${ISSUER_CLIENT_SECRET:?ISSUER_CLIENT_SECRET manquant dans .env}
+      CARTATI_SERVICEAUTH_TOKENURI: http://user-service:8081/api/auth/token
     depends_on: *team-deps
 
   # -------------------------------------------------------------------------------------------

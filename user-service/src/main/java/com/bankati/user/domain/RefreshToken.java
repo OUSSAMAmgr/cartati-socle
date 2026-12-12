@@ -3,6 +3,9 @@ package com.bankati.user.domain;
 import java.time.Instant;
 import java.util.UUID;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -26,8 +29,9 @@ public class RefreshToken {
     @Column(name = "user_id", nullable = false, updatable = false)
     private UUID userId;
 
-    @Column(name = "token_hash", nullable = false, unique = true, length = 64, updatable = false,
-            columnDefinition = "CHAR(64)")
+    /** CHAR(64) en base : sans @JdbcTypeCode, Hibernate attend un VARCHAR et la validation échoue sur PostgreSQL. */
+    @Column(name = "token_hash", nullable = false, unique = true, length = 64, updatable = false)
+    @JdbcTypeCode(SqlTypes.CHAR)
     private String tokenHash;
 
     @Column(name = "created_at", nullable = false, updatable = false)
