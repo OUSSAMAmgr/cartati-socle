@@ -45,6 +45,15 @@ contracts/check-common.sh
 - Contrats définis ensemble au Sprint 0, validés par l'encadrant avant toute ligne de code.
 - Toute modification = Pull Request sur ce dépôt, approuvée par les équipes concernées ; `info.version`
   suit le semver (ajout compatible → mineure, changement cassant → majeure, refusé par `openapi-diff` en CI).
-- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.0.0**).
+- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.1.0**).
 - Les équipes épinglent ce tag : `scripts/fetch-contracts.sh` (dépôts A, B, C) copie les specs du tag dans
   `target/contracts/` (non versionné), d'où partent les tests de contrat et la génération des clients du front.
+
+## Historique
+- **contracts-v1.1.0** (L08) : `MerchantRequest.userId` / `Merchant.userId` deviennent des UUID (claim `sub`
+  des JWT ; changement de type accepté en mineure, aucun client ne l'utilisait encore). Acquéreur : issues du
+  paiement précisées (switch injoignable, BIN inconnu, doublon en vol), OTP avec 403 et 503, rôles du statut.
+  Switch : traduction des issues de l'émetteur (dont 404 `CARTE_INCONNUE` → `FRAUDE_SUSPECTEE`). Émetteur :
+  code de la pierre tombale (`BANQUE_INDISPONIBLE`), données de carte fausses (`FRAUDE_SUSPECTEE`), 400 en-tête
+  ≠ corps, renvois d'OTP sans essai rendu.
+- **contracts-v1.0.0** (L02) : version initiale des 4 contrats.
