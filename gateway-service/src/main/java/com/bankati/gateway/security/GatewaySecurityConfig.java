@@ -24,7 +24,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
  *
  * Règles (les règles fines par rôle restent dans les services) :
  * <ul>
- *   <li>publics : connexion, rafraîchissement, déconnexion, JWKS, santé, métriques (Nginx bloque /actuator) ;</li>
+ *   <li>publics : connexion, rafraîchissement, déconnexion, jeton de service (client credentials), JWKS, santé,
+ *       métriques (Nginx bloque /actuator) ;</li>
  *   <li>jeton valide sans rôle accepté : changement du mot de passe provisoire ;</li>
  *   <li>tout le reste : jeton valide ET au moins un rôle CARTATI.</li>
  * </ul>
@@ -35,6 +36,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 public class GatewaySecurityConfig {
 
     static final String[] PUBLIC_PATHS = {"/api/auth/login", "/api/auth/refresh", "/api/auth/logout",
+            "/api/auth/token",
             "/.well-known/jwks.json", "/actuator/health", "/actuator/health/**", "/actuator/info",
             "/actuator/prometheus"};
     static final String[] TOKEN_ONLY_PATHS = {"/api/auth/change-password"};

@@ -130,7 +130,17 @@ for i in 1 2 3 4 5; do curl -s -X POST $GW/api/auth/login -H 'Content-Type: appl
   en-tête `X-User-*` / `X-Auth-*` reçu du client, puis ajoute `X-User-Id` (sub) et `X-User-Roles` tirés du jeton
   (informatifs : logs, traces). Chaque **service revalide** le JWT transmis dans `Authorization` (défense en
   profondeur : un appel qui contourne la gateway n'obtient rien).
-- La gateway exige un jeton portant au moins un rôle ; publics : `/api/auth/login|refresh|logout`,
+- **Rate limiting** (gateway, Redis, seau à jetons partagé par les répliques) : par `sub` du JWT (utilisateur,
+  commerçant, service) 100 req/s, rafale 200 ; sur `/api/auth/**` par IP (`X-Real-IP` posé par Nginx) 5 req/s,
+  rafale 20. Dépassement : **429** ProblemDetail `RATE_LIMITED` + `Retry-After`, en-têtes `X-RateLimit-*`.
+  Redis en panne : on laisse passer (fail-open). Réglable par `RATE_LIMIT_API_*` / `RATE_LIMIT_AUTH_*`.
+- **Jetons de service** (appels entre services) : `POST /api/auth/token` (formulaire OAuth 2.0
+  `grant_type=client_credentials&client_id=…&client_secret=…`) → JWT de 5 min, `sub` = service,
+  `roles: ["SERVICE"]`. Secrets (≥ 32 caractères) par `ACQUIRER|SWITCH|TOKEN|ISSUER_CLIENT_SECRET`, comparés en
+  temps constant. Côté appelant, cartati-commons fournit `ServiceTokenProvider` (cache, un seul
+  renouvellement à la fois) et `ServiceTokenInterceptor` à poser sur le `RestClient`, activés par
+  `CARTATI_SERVICEAUTH_CLIENTID` / `CLIENTSECRET` / `TOKENURI`.
+- La gateway exige un jeton portant au moins un rôle ; publics : `/api/auth/login|refresh|logout|token`,
   `/.well-known/jwks.json`, santé. Le JWKS est gardé en mémoire : user-service peut tomber sans que la
   validation s'arrête (relu seulement si un `kid` inconnu apparaît, lors d'une rotation de clé).
 - Blocage après 5 échecs consécutifs (`failed_login_attempts`, UPDATE atomique, remise à zéro au succès).
