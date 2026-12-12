@@ -223,6 +223,9 @@ dernier tag `contracts-v*` par `openapi-diff`. Refusé : un contrat modifié san
 ou un changement cassant (endpoint retiré, champ requis ajouté, type changé...) sans nouvelle version
 **majeure**. Exemple : `contracts/check-compat.sh contracts-v1.0.0` refuse la v1.1 (le type de `userId`
 a changé, accepté en mineure au L08, avant la CI).
+La CI d'une équipe rejoue ce contrôle quand elle change `contracts.version` : nouveau tag extrait, puis
+`CONTRACTS_VERSION=<nouvelle> CONTRACTS_SPECS="<ses specs>" contracts/check-compat.sh <ancien tag>` (seules
+les specs qu'elle fournit ou consomme peuvent la bloquer).
 
 **Déploiement** (`.github/workflows/deploy.yml`) : SSH vers le serveur de l'environnement commun puis
 `infra/scripts/deploy.sh <socle|equipe-a|equipe-b|equipe-c> <tag>` : écrit le tag dans `infra/.env`
