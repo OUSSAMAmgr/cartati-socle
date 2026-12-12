@@ -14,7 +14,7 @@ E2E_ADMIN_PASSWORD='<mot de passe actuel de l admin>' e2e/run-all.sh
 
 | Variable | Défaut | Rôle |
 |---|---|---|
-| `E2E_BASE_URL` | `http://localhost:8080` | Point d'entrée (Nginx) |
+| `E2E_BASE_URL` | `http://127.0.0.1:8080` | Point d'entrée (Nginx) |
 | `E2E_ADMIN_PHONE` | `ADMIN_PHONE` de `infra/.env`, sinon `0600000000` | Compte administrateur |
 | `E2E_ADMIN_PASSWORD` | `ADMIN_PASSWORD` de `infra/.env` | Mot de passe **actuel** (après le changement obligatoire du premier login) |
 | `E2E_SKIP_OUTAGE` | `0` | `1` : ne pas arrêter issuer-service (scénario `BANQUE_INDISPONIBLE`, ~1 min) |
