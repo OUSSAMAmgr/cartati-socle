@@ -147,3 +147,85 @@ compose() { docker compose --project-directory "$E2E_INFRA_DIR" "$@"; }
 
 E2E_TMP="$(mktemp -d)"
 trap 'rm -rf "$E2E_TMP"' EXIT
+
+# --- Paiements (A) et banque émettrice (C) : partagés par les scénarios ------------------------------
+# pay <transactionId> <pan> <mois> <année> <cvv|""> <montant en centimes> <canal> [Idempotency-Key]
+pay() {
+  local cvv=""
+  [ -n "$5" ] && cvv=",\"cvv\":\"$5\""
+  PAY_BODY="{\"transactionId\":\"$1\",\"merchantId\":\"$MERCHANT_ID\",\"amount\":$6,\"currency\":\"MAD\",\"channel\":\"$7\",\"card\":{\"pan\":\"$2\",\"expiryMonth\":$3,\"expiryYear\":$4$cvv},\"orderReference\":\"E2E-$(digits 6)\"}"
+  TOKEN="$MERCHANT_TOKEN" http POST /api/acquirer/payments "$PAY_BODY" "Idempotency-Key: ${8:-$1}"
+}
+
+# card_pay <variable de carte> <montant> <canal> : paiement avec les vraies données d'une carte émise
+card_pay() {
+  local prefix="$1"
+  local pan="${prefix}_PAN" month="${prefix}_MONTH" year="${prefix}_YEAR" cvv="${prefix}_CVV"
+  TX="$(uuid)"
+  pay "$TX" "${!pan}" "${!month}" "${!year}" "${!cvv}" "$2" "$3"
+}
+
+available() {
+  TOKEN="$ADMIN_TOKEN" http GET "/api/issuer/accounts/$ACCOUNT_ID"
+  field available
+}
+
+# issue_card <préfixe> [plafond jour] [plafond mois] : émet une carte, garde PAN/CVV en mémoire seulement
+issue_card() {
+  local limits=""
+  [ -n "${2:-}" ] && limits=",\"dailyLimit\":$2,\"monthlyLimit\":$3"
+  TOKEN="$ADMIN_TOKEN" http POST /api/issuer/cards "{\"accountId\":\"$ACCOUNT_ID\"$limits}"
+  expect_status 201 "émission de la carte $1"
+  printf -v "${1}_ID" '%s' "$(field card.id)"
+  printf -v "${1}_PAN" '%s' "$(field pan)"
+  printf -v "${1}_CVV" '%s' "$(field cvv)"
+  printf -v "${1}_MONTH" '%s' "$(field card.expiryMonth)"
+  printf -v "${1}_YEAR" '%s' "$(field card.expiryYear)"
+}
+
+otp_of() {
+  TOKEN="$CLIENT_TOKEN" http GET "/api/issuer/notifications?size=50"
+  printf '%s' "$HTTP_BODY" | node -e '
+    let s=""; process.stdin.on("data",d=>s+=d).on("end",()=>{
+      const n=(JSON.parse(s).content||[]).find(x=>x.transactionId===process.argv[1]);
+      const m=n && /(\d{6})/.exec(n.message); if (m) process.stdout.write(m[1]); });' "$1"
+}
+
+# prepare_world : admin connecté (ADMIN_TOKEN), services préchauffés, commerçant (MERCHANT_ID, MERCHANT_TOKEN),
+# porteur (CLIENT_TOKEN) et compte crédité de 1 000,00 MAD (ACCOUNT_ID). Les cartes sont émises par le scénario.
+prepare_world() {
+  section "Préparation : admin, commerçant (A), porteur, compte et cartes (C)"
+  http GET /nginx-health
+  [ "$HTTP_STATUS" = 200 ] || die "environnement commun injoignable sur $E2E_BASE_URL"
+  ADMIN_TOKEN="$(login "$ADMIN_PHONE" "$ADMIN_PASSWORD")"
+  info "admin connecté, préchauffage des services..."
+  TOKEN="$ADMIN_TOKEN" warmup /api/users/me /api/acquirer/merchants/me /api/issuer/cardholders/me \
+    "/api/switch/transactions/$(uuid)"
+
+  create_user MERCHANT
+  MERCHANT_USER_ID="$NEW_USER_ID"; MERCHANT_TOKEN="$NEW_USER_TOKEN"
+  TOKEN="$ADMIN_TOKEN" http POST /api/acquirer/merchants \
+    "{\"userId\":\"$MERCHANT_USER_ID\",\"name\":\"Boutique E2E\",\"country\":\"MA\",\"categoryCode\":\"5411\"}"
+  expect_status 201 "création du commerçant"
+  MERCHANT_ID="$(field merchantId)"
+  info "commerçant $MERCHANT_ID (utilisateur MERCHANT $MERCHANT_USER_ID)"
+
+  # Paiements « sonde » avec une carte inconnue du BIN de C : chauffent A → B → C (jetons de service, clients
+  # HTTP) sans toucher à aucun solde. C répond 404 CARTE_INCONNUE, que le switch traduit en FRAUDE_SUSPECTEE.
+  # Une sonde trop lente reste EN_ATTENTE (202) : c'est le comportement attendu, on recommence.
+  for _ in 1 2 3 4 5 6; do
+    pay "$(uuid)" "$(luhn_pan 453210)" 12 2030 123 100 POS
+    [ "$HTTP_STATUS" = 201 ] && break
+  done
+  check "sonde : carte inconnue de l'émetteur" "201 REFUSEE FRAUDE_SUSPECTEE" "$HTTP_STATUS $(field status) $(field refusalCode)"
+  pay "$(uuid)" "$(luhn_pan 453210)" 12 2030 123 100 POS
+
+  create_user CLIENT
+  CLIENT_TOKEN="$NEW_USER_TOKEN"
+  TOKEN="$ADMIN_TOKEN" http POST /api/issuer/cardholders \
+    "{\"userId\":\"$NEW_USER_ID\",\"firstName\":\"Porteur\",\"lastName\":\"E2E\",\"phoneNumber\":\"$NEW_USER_PHONE\"}"
+  expect_status 201 "création du porteur"
+  ACCOUNT_ID="$(field accounts.0.id)"
+  TOKEN="$ADMIN_TOKEN" http POST "/api/issuer/accounts/$ACCOUNT_ID/deposits" "{\"depositId\":\"$(uuid)\",\"amount\":100000}"
+  expect_status 201 "versement de 1 000,00 MAD"
+}

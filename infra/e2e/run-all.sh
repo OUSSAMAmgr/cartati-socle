@@ -5,8 +5,8 @@
 set -uo pipefail
 cd "$(dirname "$0")" || exit 2
 
-# Un scénario par jalon ; les lots suivants ajoutent les leurs (L10 reversal, L11 pannes, L13, L14...).
-scenarios=(jalon1.sh)
+# Un scénario par jalon ou lot ; les lots suivants ajoutent les leurs (L11 pannes, L13, L14...).
+scenarios=(jalon1.sh reversal.sh)
 [ "$#" -gt 0 ] && scenarios=("$@")
 
 status=0
