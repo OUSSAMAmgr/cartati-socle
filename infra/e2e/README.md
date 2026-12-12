@@ -38,8 +38,19 @@ classiques. Les PAN et CVV ne sont connus qu'en mémoire du script (réponse d'�
 | `BANQUE_INDISPONIBLE` | issuer-service arrêté → refus immédiat ; relancé → paiements de nouveau autorisés (≤ 90 s) |
 | Journaux | aucun PAN complet dans les logs de Nginx, de la gateway, de A, B et C |
 
-Les lots suivants ajoutent leurs scénarios à `run-all.sh` (timeout + reversal, mode panne, remboursements,
-réconciliation), chacun rejoué avec chaque mode panne au lot L17.
+## `reversal.sh` : timeout et reversal automatique (lot L10)
+Fonctions de paiement et préparation partagées avec `jalon1.sh` (`lib.sh`, `prepare_world`).
+
+| Étape | Vérifié |
+|---|---|
+| Panne | `docker compose pause issuer-service` (et `autoheal`, qui redémarrerait aussitôt le conteneur figé, donc annulerait la panne) pendant un paiement POS : 202 `EN_ATTENTE ISSUER_TIMEOUT` en moins de 12 s, pas de code d'autorisation ; journal du switch `EN_ATTENTE`, `reversalStatus: PENDING` |
+| Reprise | issuer-service relancé : la demande retardée et le reversal (Kafka) lui parviennent dans un ordre quelconque (verrou du `transactionId`) ; le paiement passe ANNULEE chez A (≤ `E2E_REVERSAL_WAIT`, 90 s), journal du switch `ANNULEE ACKNOWLEDGED` |
+| Argent | disponible et provision du compte identiques à avant le paiement |
+| Doublon | même requête après coup : première réponse rejouée (202), statut ANNULEE, aucun débit |
+| Normal | nouveau paiement AUTORISEE, débit unique ; aucun PAN complet dans les logs de A, B, C |
+
+Les lots suivants ajoutent leurs scénarios à `run-all.sh` (mode panne, remboursements, réconciliation),
+chacun rejoué avec chaque mode panne au lot L17.
 
 ## Démonstration Swagger UI
 ```bash
