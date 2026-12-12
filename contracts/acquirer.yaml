@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: CARTATI Acquirer API (équipe A, commerçant et banque acquéreur)
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Banque du commerçant : paiements (boutique en ligne, terminal, QR du portefeuille), OTP, statut,
     annulation, capture, remboursements, relevé journalier.
@@ -59,9 +59,17 @@ paths:
         - `ECOMMERCE` : l'émetteur exige un OTP → 201 avec `status: EN_ATTENTE`, `pendingReason: OTP_REQUIRED` ;
           le front affiche la saisie de l'OTP puis appelle `/otp`.
         - Décision obtenue (AUTORISEE ou REFUSEE) → 201.
-        - Pas de réponse du switch dans les 10 s → 202 `EN_ATTENTE` / `ISSUER_TIMEOUT`.
+        - Pas de réponse du switch dans les 10 s (ou le switch lui-même sans réponse de l'émetteur) → 202
+          `EN_ATTENTE` / `ISSUER_TIMEOUT`.
+        - Switch injoignable (demande certainement non transmise : connexion refusée, circuit ouvert) → 201
+          `REFUSEE` / `BANQUE_INDISPONIBLE`.
+        - PAN invalide (Luhn) → 422 `CARTE_INVALIDE` ; BIN inconnu du switch → 422 `BIN_INCONNU` : rien n'est
+          conservé, le même `transactionId` peut être réutilisé.
+        - Doublon reçu pendant le traitement du premier envoi : 202 avec l'état courant (`EN_ATTENTE`), sans
+          second appel au switch.
 
-        Rôles : MERCHANT (son propre `merchantId`), ou boutique de démonstration avec le JWT du commerçant.
+        Rôles : MERCHANT (son propre `merchantId`, sinon 403), ou boutique de démonstration avec le JWT du
+        commerçant. Canal WALLET : disponible avec le token-service (contrats ultérieurs), refusé (400) d'ici là.
       x-timeout-ms: 15000
       parameters:
         - $ref: '#/components/parameters/IdempotencyKeyRequired'
@@ -160,8 +168,9 @@ paths:
       operationId: getPayment
       summary: Statut d'un paiement (écran « en attente »)
       description: |
-        Si le paiement est EN_ATTENTE depuis un timeout, A interroge le switch avant de répondre ;
-        tant qu'aucune décision n'est connue, le statut reste EN_ATTENTE.
+        Si le paiement est EN_ATTENTE depuis un timeout (`ISSUER_TIMEOUT`), A interroge le journal du switch
+        avant de répondre ; tant qu'aucune décision n'est connue (ou si le switch ne répond pas), le statut
+        reste EN_ATTENTE. Rôles : MERCHANT (ses paiements, sinon 403) ou ADMIN.
       x-timeout-ms: 15000
       parameters:
         - $ref: '#/components/parameters/TransactionIdPath'
@@ -186,7 +195,11 @@ paths:
       summary: Saisir l'OTP reçu par SMS (paiement en ligne)
       description: |
         Transmis au switch puis à l'émetteur. OTP faux : EN_ATTENTE avec `otpAttemptsLeft` ; 3e échec ou
-        OTP expiré (5 min) : REFUSEE / `OTP_INVALIDE`. Idempotent une fois la décision prise.
+        OTP expiré (5 min) : REFUSEE / `OTP_INVALIDE`. Idempotent une fois la décision prise (état courant
+        renvoyé, switch non rappelé). Paiement EN_ATTENTE sans OTP demandé : 409 `OTP_NON_ATTENDU`.
+        Pas de réponse du switch dans les 10 s : `EN_ATTENTE` / `ISSUER_TIMEOUT` (interroger le statut).
+        Switch injoignable (demande non transmise) : 503 `BANQUE_INDISPONIBLE`, l'OTP peut être ressaisi.
+        Rôle : MERCHANT (propriétaire du paiement).
       x-timeout-ms: 15000
       parameters:
         - $ref: '#/components/parameters/TransactionIdPath'
@@ -207,10 +220,14 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 
   /api/acquirer/payments/{transactionId}/cancel:
     post:
@@ -342,7 +359,9 @@ paths:
       tags: [merchants]
       operationId: createMerchant
       summary: Créer un commerçant lié à un utilisateur MERCHANT
-      description: "Rôle : ADMIN."
+      description: |
+        Un utilisateur n'a qu'un commerçant : second essai → 409 `COMMERCANT_EXISTANT`. `merchantId` est
+        attribué par A (`M-` + 10 caractères). Rôle : ADMIN.
       x-timeout-ms: 15000
       requestBody:
         required: true
@@ -791,9 +810,9 @@ components:
       required: [userId, name, country]
       properties:
         userId:
-          type: integer
-          format: int64
-          description: Utilisateur de rôle MERCHANT dans user-service
+          type: string
+          format: uuid
+          description: Identifiant (UUID, claim `sub` du JWT) d'un utilisateur de rôle MERCHANT dans user-service
         name:
           type: string
           maxLength: 120
@@ -811,8 +830,8 @@ components:
         merchantId:
           type: string
         userId:
-          type: integer
-          format: int64
+          type: string
+          format: uuid
         name:
           type: string
         country:
