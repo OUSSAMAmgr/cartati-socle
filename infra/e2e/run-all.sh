@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Lance tous les scénarios e2e sur l'environnement commun et échoue si un seul échoue.
+# Usage : infra/e2e/run-all.sh [scénario...]   (défaut : tous, dans l'ordre ci-dessous)
+# Variables : voir chaque scénario (E2E_BASE_URL, E2E_ADMIN_PASSWORD, E2E_SKIP_OUTAGE...).
+set -uo pipefail
+cd "$(dirname "$0")" || exit 2
+
+# Un scénario par jalon ; les lots suivants ajoutent les leurs (L10 reversal, L11 pannes, L13, L14...).
+scenarios=(jalon1.sh)
+[ "$#" -gt 0 ] && scenarios=("$@")
+
+status=0
+results=()
+for scenario in "${scenarios[@]}"; do
+  [ -x "$scenario" ] || { echo "Scénario introuvable : $scenario" >&2; exit 2; }
+  start=$SECONDS
+  if ./"$scenario"; then
+    results+=("OK   $scenario ($((SECONDS - start)) s)")
+  else
+    results+=("KO   $scenario ($((SECONDS - start)) s)")
+    status=1
+  fi
+done
+
+printf '\n\033[1mScénarios e2e\033[0m\n'
+printf '   %s\n' "${results[@]}"
+exit "$status"
