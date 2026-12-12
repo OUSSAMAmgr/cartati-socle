@@ -49,11 +49,17 @@ contracts/check-common.sh
 - Contrats définis ensemble au Sprint 0, validés par l'encadrant avant toute ligne de code.
 - Toute modification = Pull Request sur ce dépôt, approuvée par les équipes concernées ; `info.version`
   suit le semver (ajout compatible → mineure, changement cassant → majeure, refusé par `openapi-diff` en CI).
-- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.2.0**).
+- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.3.0**).
 - Les équipes épinglent ce tag : `scripts/fetch-contracts.sh` (dépôts A, B, C) copie les specs du tag dans
   `target/contracts/` (non versionné), d'où partent les tests de contrat et la génération des clients du front.
 
 ## Historique
+- **contracts-v1.3.0** (L13) : cycle de vie après l'autorisation. Switch : 503 `BANQUE_INDISPONIBLE` sur
+  l'annulation (émetteur injoignable), idempotence de la capture (même montant rejoué, autre montant 409) et
+  des remboursements (le `refundedTotal` de l'émetteur fait foi). Acquéreur : issues de l'annulation, de la
+  capture et des remboursements, 403 sur la liste des remboursements, définition du relevé journalier
+  (statuts à zéro, remboursements du jour, CSV). Émetteur : ledger de la capture, carte devenue inutilisable
+  toujours capturable, compte crédité d'un remboursement (virtuelle, prépayée close).
 - **contracts-v1.2.0** (L10) : nouveau contrat `events.yaml` (topics `payment.reversal` et `payment.status`,
   messages `PaymentReversalRequested` et `PaymentStatusChanged`). Émetteur : `NOTHING_TO_RELEASE` couvre aussi
   une transaction qui attendait un OTP, `TOMBSTONED` répond `ANNULEE`, accusé Kafka identique pour les voies HTTP

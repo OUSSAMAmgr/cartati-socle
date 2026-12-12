@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: CARTATI Issuer API (équipe C, banque émettrice)
-  version: 1.2.0
+  version: 1.3.0
   description: |
     Banque du porteur : décision d'autorisation, OTP (3D Secure simplifié), reversals, captures,
     remboursements, boîte SMS simulée.
@@ -244,8 +244,12 @@ paths:
       operationId: capture
       summary: Capturer une autorisation (débit définitif)
       description: |
-        AUTORISEE → CAPTUREE. Le montant capturé est inférieur ou égal au montant autorisé ; le reliquat de
-        provision est libéré. Idempotent sur `transactionId`. Rôle : service.
+        AUTORISEE → CAPTUREE. Le montant capturé est inférieur ou égal au montant autorisé (sinon 422
+        `MONTANT_SUPERIEUR_AUTORISE`) ; la provision est consommée (ledger CAPTURE) et le reliquat libéré
+        (ledger RELEASE). Une seule capture par transaction. Idempotent sur `transactionId` : même montant →
+        même réponse (`Idempotent-Replayed: true`), autre montant → 409 `IDEMPOTENCY_CONFLICT`. Autre statut :
+        409 `TRANSITION_INTERDITE`. Une autorisation sur une carte expirée, bloquée ou close depuis reste
+        capturable (la provision est déjà posée). Rôle : service.
       x-timeout-ms: 5000
       parameters:
         - $ref: '#/components/parameters/XTransactionId'
@@ -283,7 +287,10 @@ paths:
         Crédite le compte (ou, pour une carte virtuelle expirée, son compte de financement).
         La somme des remboursements reste inférieure ou égale au montant capturé (contrôle sous verrou),
         sinon 422 `REMBOURSEMENT_EXCESSIF`. Remboursement total : CAPTUREE → REMBOURSEE ; partiel : la
-        transaction reste CAPTUREE. Idempotent sur `refundId`. Rôle : service.
+        transaction reste CAPTUREE. Transaction ni CAPTUREE ni REMBOURSEE : 409 `TRANSITION_INTERDITE`.
+        Idempotent sur `refundId` : même remboursement → même réponse (`Idempotent-Replayed: true`), même
+        `refundId` avec un autre montant ou une autre transaction → 409 `IDEMPOTENCY_CONFLICT`. Carte prépayée
+        close : crédit sur le compte qui a reçu son solde à la clôture (`FUNDING_ACCOUNT`). Rôle : service.
       x-timeout-ms: 5000
       parameters:
         - $ref: '#/components/parameters/XTransactionId'
@@ -728,7 +735,9 @@ components:
         creditedAccount:
           type: string
           enum: [CARD_ACCOUNT, FUNDING_ACCOUNT]
-          description: FUNDING_ACCOUNT si la carte (virtuelle) a expiré entre-temps
+          description: |
+            CARD_ACCOUNT : compte de la carte ; FUNDING_ACCOUNT : compte de financement d'une carte virtuelle
+            (elle n'a pas de solde propre, même expirée) ou compte de remboursement d'une prépayée close
         refundedAt:
           type: string
           format: date-time
