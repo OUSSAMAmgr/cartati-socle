@@ -1,0 +1,99 @@
+# Déploiement d'une composante sur l'environnement commun, par SSH : infra/scripts/deploy.sh <composante> <tag>
+# (docker compose pull + up --wait, retour arrière automatique si le service ne devient pas « healthy »).
+# Déclencheurs :
+#   - workflow_call      : job « deploy » de ci.yml (socle, sur main)
+#   - repository_dispatch : CI d'une équipe (event_type « deploy », client_payload {component, tag})
+#   - workflow_dispatch  : à la main (onglet Actions), ex. retour à un tag précis
+# Secrets (environnement GitHub « commun ») : DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS,
+# GHCR_READ_TOKEN (lecture des images) ; variable DEPLOY_DIR (clone de cartati-socle sur le serveur).
+# Sans DEPLOY_HOST, le job s'arrête proprement (dépôts locaux, pas encore de serveur).
+name: Déploiement
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      component:
+        description: Composante
+        type: choice
+        options: [socle, equipe-a, equipe-b, equipe-c]
+      tag:
+        description: Tag d'image (SHA du commit, latest ou sprint-N)
+        type: string
+        required: true
+  repository_dispatch:
+    types: [deploy]
+
+permissions:
+  contents: read
+
+# Un seul déploiement à la fois : tous modifient infra/.env sur le même serveur
+concurrency:
+  group: deploy-environnement-commun
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Déployer ${{ inputs.component || github.event.client_payload.component }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: commun
+    env:
+      # Jamais d'expression ${{ }} directement dans un script : la charge utile vient d'un autre dépôt
+      COMPONENT: ${{ inputs.component || github.event.client_payload.component }}
+      TAG: ${{ inputs.tag || github.event.client_payload.tag }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_DIR: ${{ vars.DEPLOY_DIR || '/opt/cartati/cartati-socle' }}
+    steps:
+      - name: Valider la demande
+        run: |
+          [[ "$COMPONENT" =~ ^(socle|equipe-a|equipe-b|equipe-c)$ ]] || { echo "::error::composante invalide"; exit 1; }
+          [[ "$TAG" =~ ^([0-9a-f]{7,40}|latest|sprint-[0-9]+)$ ]] || { echo "::error::tag invalide"; exit 1; }
+          echo "Déploiement demandé : $COMPONENT en $TAG"
+
+      - name: Serveur configuré ?
+        id: target
+        run: |
+          if [ -z "$DEPLOY_HOST" ]; then
+            echo "::notice::DEPLOY_HOST absent : pas de serveur commun configuré, déploiement ignoré."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Clé SSH
+        if: steps.target.outputs.ready == 'true'
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          # Empreinte du serveur fixée d'avance : pas de « StrictHostKeyChecking=no »
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Connexion du serveur à GHCR
+        if: steps.target.outputs.ready == 'true'
+        env:
+          GHCR_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+          GHCR_USER: ${{ github.repository_owner }}
+        run: |
+          if [ -n "$GHCR_TOKEN" ]; then
+            printf '%s' "$GHCR_TOKEN" | ssh -i ~/.ssh/id_deploy "$DEPLOY_USER@$DEPLOY_HOST" \
+              docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          fi
+
+      - name: docker compose pull && up --wait (retour arrière si échec)
+        if: steps.target.outputs.ready == 'true'
+        run: >-
+          ssh -i ~/.ssh/id_deploy "$DEPLOY_USER@$DEPLOY_HOST"
+          "$DEPLOY_DIR/infra/scripts/deploy.sh" "$COMPONENT" "$TAG"
