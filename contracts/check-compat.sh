@@ -4,12 +4,15 @@
 # (endpoint retiré, champ requis ajouté, type changé...) n'est accepté que si contracts/VERSION change de
 # version MAJEURE par rapport au tag.
 # Usage : contracts/check-compat.sh [tag de référence]   (défaut : le plus récent contracts-v*)
+#   CONTRACTS_VERSION : version comparée (défaut : contenu de contracts/VERSION). La CI d'une équipe qui change
+#   son épinglage extrait le nouveau tag puis compare à l'ancien : CONTRACTS_VERSION=1.2.0 check-compat.sh contracts-v1.1.0
+#   CONTRACTS_SPECS : specs comparées (défaut : toutes), ex. « acquirer.yaml switch.yaml » pour l'équipe A
 # Code retour : 0 compatible (ou majeure annoncée), 1 changement cassant, 2 erreur d'usage.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 image="openapitools/openapi-diff:2.1.0"
-version="$(tr -d '[:space:]' < VERSION)"
+version="${CONTRACTS_VERSION:-$(tr -d '[:space:]' < VERSION)}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "ERREUR : contracts/VERSION invalide : $version" >&2; exit 2; }
 
 base="${1:-$(git tag --list 'contracts-v*' --sort=-v:refname | head -1)}"
@@ -28,7 +31,9 @@ command -v cygpath > /dev/null && mount="$(cygpath -w "$work")"
 
 breaking=()
 changed=()
-for spec in *.yaml; do
+# shellcheck disable=SC2086 # liste de fichiers volontairement découpée
+for spec in ${CONTRACTS_SPECS:-*.yaml}; do
+  [ -f "$spec" ] || { echo "ERREUR : contrat inconnu : $spec" >&2; exit 2; }
   cp "$spec" "$work/new/$spec"
   if ! git show "$base:contracts/$spec" > "$work/old/$spec" 2> /dev/null; then
     echo "  $spec : nouveau contrat (absent de $base)"
