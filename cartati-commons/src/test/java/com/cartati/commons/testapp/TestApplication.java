@@ -7,6 +7,7 @@ import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,7 +28,8 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 
 /** Application minimale qui utilise cartati-commons comme le ferait un service d'équipe. */
-@SpringBootApplication
+// Sans base : la DataSource des tests Kafka (pilote PostgreSQL sur le classpath de test) ne la concerne pas
+@SpringBootApplication(exclude = DataSourceAutoConfiguration.class)
 public class TestApplication {
 
     public record PaymentRequest(@NotNull UUID transactionId, @NotNull @Positive Long amount) {

@@ -1,0 +1,296 @@
+openapi: 3.0.3
+info:
+  title: CARTATI Événements Kafka (switch B, émetteur C, acquéreur A)
+  version: 1.2.0
+  description: |
+    Messages Kafka échangés entre les équipes. Kafka n'a pas d'API HTTP : chaque topic est décrit ici par une
+    **pseudo-opération** `POST /events/<topic>` dont le corps est la **valeur** du message (JSON UTF-8). Ce format
+    permet d'utiliser les mêmes outils que pour les autres contrats (lint, `openapi-diff`, validation des messages
+    produits dans les tests de contrat des équipes). Aucun service n'expose ces chemins.
+
+    **Règles communes aux messages**
+    - **Clé** du message = `transactionId` : tous les événements d'une transaction vont dans la même partition,
+      donc sont lus dans l'ordre de publication.
+    - **En-têtes** : `eventId`, `eventType`, `X-Transaction-Id` (repris dans le MDC du consommateur).
+    - Publication par **transactional outbox** (ligne `outbox_events` écrite dans la transaction métier, relayée
+      ensuite) ; producteur `acks=all` et idempotent. Livraison **au moins une fois** : un même `eventId` peut
+      arriver plusieurs fois, le consommateur l'ignore (`processed_events`).
+    - Message illisible ou hors contrat : topic de lettres mortes `<topic>.DLT`, sans reprise ; erreur transitoire :
+      3 reprises puis DLT.
+    - Montants en centimes (`int64`), dates ISO 8601 UTC, PAN jamais présent (pas même masqué : inutile ici).
+    - Champ inconnu : ignoré par le consommateur (ajout de champ = changement compatible, version mineure).
+
+    | Topic | Producteur | Consommateur(s) | Message |
+    |---|---|---|---|
+    | `payment.reversal` | switch (B) | émetteur (C) | `PaymentReversalRequested` |
+    | `payment.status` | switch (B), `source: SWITCH` | acquéreur (A) | `PaymentStatusChanged` |
+    | `payment.status` | émetteur (C), `source: ISSUER` | switch (B) | `PaymentStatusChanged` |
+
+    **Parcours d'un timeout** : B n'a pas de réponse de C en 5 s → journal EN_ATTENTE `ISSUER_TIMEOUT` +
+    `PaymentReversalRequested` (même transaction) → C libère la provision (ou pose une pierre tombale si
+    l'autorisation n'est pas encore arrivée) et publie `PaymentStatusChanged` (`source: ISSUER`, `ANNULEE`,
+    `reversalResult`) → B passe son journal à ANNULEE (`reversalStatus: ACKNOWLEDGED`) et publie
+    `PaymentStatusChanged` (`source: SWITCH`) → A passe le paiement à ANNULEE. Sans accusé de C, B republie le
+    reversal (nouvel `eventId`, `attempt` + 1).
+  contact:
+    name: Cellule DevOps (contrats)
+servers:
+  - url: kafka://localhost:9092
+    description: "broker de l'environnement commun (conteneurs : kafka:19092)"
+tags:
+  - name: reversal
+    description: Topic payment.reversal (switch → émetteur)
+  - name: status
+    description: Topic payment.status (switch → acquéreur, émetteur → switch)
+paths:
+  /events/payment.reversal:
+    post:
+      tags: [reversal]
+      operationId: publishPaymentReversal
+      # Pas d'authentification HTTP : le broker n'est joignable que sur le réseau interne (backend)
+      security: []
+      summary: Reversal demandé par le switch à l'émetteur
+      description: |
+        Publié par le switch dans la transaction qui inscrit le timeout (ou l'absence de réponse) au journal.
+        L'émetteur ne traite que les messages dont `issuerId` est le sien. Traitement idempotent : provision
+        libérée une seule fois (ledger RELEASE unique par transaction) ; transaction inconnue → pierre tombale.
+        L'émetteur répond par un `PaymentStatusChanged` (`source: ISSUER`) sur `payment.status`, y compris pour un
+        doublon (accusé rejoué).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentReversalRequested'
+      responses:
+        '202':
+          description: Message accepté par le broker (acks=all)
+        '400':
+          description: Message hors contrat, envoyé dans payment.reversal.DLT
+  /events/payment.status:
+    post:
+      tags: [status]
+      operationId: publishPaymentStatus
+      security: []
+      summary: Nouveau statut d'une transaction
+      description: |
+        Publié par le responsable de la décision, dans la transaction qui change le statut :
+        - `source: ISSUER` : l'émetteur, après un reversal (`reversalResult` renseigné). Lu par le switch.
+        - `source: SWITCH` : le switch, à chaque changement de son journal (décision, timeout, refus, annulation).
+          Lu par l'acquéreur, qui n'applique qu'une décision valide depuis son propre état (jamais AUTORISEE sans
+          décision explicite de l'émetteur).
+        Chaque consommateur ignore la source qui ne le concerne pas.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentStatusChanged'
+      responses:
+        '202':
+          description: Message accepté par le broker (acks=all)
+        '400':
+          description: Message hors contrat, envoyé dans payment.status.DLT
+components:
+  schemas:
+    # ---- Types communs à toutes les specs CARTATI (garder identiques) ----
+    Amount:
+      type: integer
+      format: int64
+      minimum: 1
+      description: Montant en centimes (1250 = 12,50 MAD). Jamais de décimales.
+      example: 1250
+    Currency:
+      type: string
+      enum: [MAD]
+      default: MAD
+      description: Devise ISO 4217 (unique pour l'instant)
+    TransactionId:
+      type: string
+      format: uuid
+      description: Identifiant de bout en bout généré par l'acquéreur (A)
+      example: 3f2a9c1e-7b4d-4e8a-9c21-5d6e7f809a1b
+    TransactionStatus:
+      type: string
+      enum: [EN_ATTENTE, AUTORISEE, REFUSEE, ANNULEE, CAPTUREE, REMBOURSEE]
+      description: |
+        EN_ATTENTE → AUTORISEE | REFUSEE | ANNULEE ; AUTORISEE → CAPTUREE | ANNULEE ; CAPTUREE → REMBOURSEE.
+    RefusalCode:
+      type: string
+      enum: [SOLDE_INSUFFISANT, CARTE_BLOQUEE, CARTE_EXPIREE, PLAFOND_DEPASSE, OTP_INVALIDE, FRAUDE_SUSPECTEE, BANQUE_INDISPONIBLE]
+      description: Présent si et seulement si `status` vaut REFUSEE
+    PendingReason:
+      type: string
+      enum: [OTP_REQUIRED, ISSUER_TIMEOUT]
+      description: |
+        Pourquoi la transaction est EN_ATTENTE : OTP_REQUIRED (le porteur doit saisir l'OTP) ou
+        ISSUER_TIMEOUT (pas de réponse à temps ; un reversal est en cours, jamais AUTORISEE par défaut).
+    Channel:
+      type: string
+      enum: [ECOMMERCE, POS, WALLET]
+      description: ECOMMERCE (boutique en ligne, OTP exigé), POS (terminal), WALLET (QR du portefeuille mobile)
+    MaskedPan:
+      type: string
+      pattern: '^[0-9]{6}\*{3,9}[0-9]{4}$'
+      example: '411111******1111'
+    Pan:
+      type: string
+      pattern: '^[0-9]{13,19}$'
+      description: Numéro de carte complet. Ne transite qu'entre A, B et C (réseau interne). Jamais journalisé.
+      example: '4111111111111111'
+    CardData:
+      type: object
+      required: [pan, expiryMonth, expiryYear]
+      properties:
+        pan:
+          $ref: '#/components/schemas/Pan'
+        expiryMonth:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 12
+        expiryYear:
+          type: integer
+          format: int32
+          minimum: 2000
+          maximum: 2099
+        cvv:
+          type: string
+          pattern: '^[0-9]{3,4}$'
+          description: Obligatoire en ECOMMERCE et POS. Jamais stocké ni journalisé.
+    Problem:
+      type: object
+      description: Erreur RFC 7807 (application/problem+json)
+      required: [status, code]
+      properties:
+        type:
+          type: string
+          example: 'urn:cartati:error:VALIDATION_ERROR'
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          description: Code stable sur lequel s'appuient les autres équipes et le front
+          example: VALIDATION_ERROR
+        timestamp:
+          type: string
+          format: date-time
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        field:
+          type: string
+          description: Champ illisible (MALFORMED_REQUEST)
+        errors:
+          type: object
+          additionalProperties:
+            type: string
+          description: Erreurs de validation par champ (VALIDATION_ERROR)
+
+    # ---- Types propres aux événements ----
+    EventId:
+      type: string
+      format: uuid
+      description: Identifiant unique du message (clé d'idempotence du consommateur, table processed_events)
+    ReversalReason:
+      type: string
+      enum: [ISSUER_TIMEOUT, LOST_RESPONSE, MERCHANT_CANCEL]
+    ReversalResult:
+      type: string
+      enum: [RELEASED, ALREADY_REVERSED, NOTHING_TO_RELEASE, TOMBSTONED]
+      description: |
+        RELEASED : provision libérée ; ALREADY_REVERSED : doublon ; NOTHING_TO_RELEASE : rien de provisionné
+        (transaction REFUSEE, ou EN_ATTENTE d'un OTP et désormais ANNULEE) ; TOMBSTONED : transaction inconnue,
+        pierre tombale posée (une autorisation arrivant ensuite sera refusée sans débit).
+    ReversalStatus:
+      type: string
+      enum: [NONE, PENDING, ACKNOWLEDGED]
+      description: Avancement du reversal côté switch (outbox → Kafka → accusé de l'émetteur)
+    EventSource:
+      type: string
+      enum: [SWITCH, ISSUER]
+    PaymentReversalRequested:
+      type: object
+      additionalProperties: false
+      required: [eventId, eventType, transactionId, issuerId, reason, amount, currency, attempt, requestedAt,
+                 occurredAt]
+      properties:
+        eventId:
+          $ref: '#/components/schemas/EventId'
+        eventType:
+          type: string
+          enum: [PaymentReversalRequested]
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        issuerId:
+          type: string
+          maxLength: 32
+          example: BANK_C
+        acquirerId:
+          type: string
+          maxLength: 32
+          example: BANK_A
+        merchantId:
+          type: string
+          maxLength: 64
+        reason:
+          $ref: '#/components/schemas/ReversalReason'
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        attempt:
+          type: integer
+          format: int32
+          minimum: 1
+          description: 1 pour le premier envoi, puis + 1 à chaque nouvel envoi faute d'accusé de l'émetteur
+        requestedAt:
+          type: string
+          format: date-time
+          description: Date de la demande d'autorisation d'origine
+        occurredAt:
+          type: string
+          format: date-time
+    PaymentStatusChanged:
+      type: object
+      additionalProperties: false
+      required: [eventId, eventType, transactionId, source, status, occurredAt]
+      properties:
+        eventId:
+          $ref: '#/components/schemas/EventId'
+        eventType:
+          type: string
+          enum: [PaymentStatusChanged]
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        source:
+          $ref: '#/components/schemas/EventSource'
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        refusalCode:
+          $ref: '#/components/schemas/RefusalCode'
+        pendingReason:
+          $ref: '#/components/schemas/PendingReason'
+        authorizationCode:
+          type: string
+          pattern: '^[A-Z0-9]{6}$'
+        reversalResult:
+          $ref: '#/components/schemas/ReversalResult'
+        reversalStatus:
+          $ref: '#/components/schemas/ReversalStatus'
+        issuerId:
+          type: string
+          maxLength: 32
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        occurredAt:
+          type: string
+          format: date-time

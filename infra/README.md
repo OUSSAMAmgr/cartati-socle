@@ -24,7 +24,7 @@ docker compose down               # arrêt (les volumes sont conservés ; -v pou
 | `switch-service`, `token-service` | (profil `equipe-b`) | – | Équipe B, bases `postgres-switch`, `postgres-token` |
 | `issuer-service` | (profil `equipe-c`) | – | Équipe C, base `postgres-issuer` |
 | `postgres-*` ×5 | postgres:16-alpine | – | **Une base par service**, aucune partagée |
-| `kafka` | apache/kafka:3.9.0 | 127.0.0.1:9092 | KRaft un nœud ; conteneurs : `kafka:19092`, hôte : `localhost:9092` |
+| `kafka` | apache/kafka:3.9.1 | 127.0.0.1:9092 | KRaft un nœud ; conteneurs : `kafka:19092`, hôte : `localhost:9092` |
 | `redis` | redis:7.4-alpine | 127.0.0.1:6379 | Rate limiting, cache BIN, compteurs de vélocité (mot de passe) |
 | `jaeger` | jaegertracing/all-in-one:1.62.0 | 127.0.0.1:16686, 4317, 4318 | Traces (OTLP) |
 | `prometheus` | prom/prometheus:v2.55.1 | 127.0.0.1:9090 | Découvre les cibles **par Eureka** (toutes les répliques) |

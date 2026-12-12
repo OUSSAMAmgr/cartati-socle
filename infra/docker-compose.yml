@@ -286,7 +286,7 @@ services:
   # -------------------------------------------------------------------------------------------
   kafka:
     <<: *restart
-    image: apache/kafka:3.9.0
+    image: apache/kafka:3.9.1
     # Un seul nœud en mode KRaft (broker + contrôleur, pas de ZooKeeper)
     environment:
       CLUSTER_ID: cartati-kraft-cluster-01
