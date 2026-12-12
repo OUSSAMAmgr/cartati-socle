@@ -8,6 +8,7 @@ Les contrats OpenAPI 3 des trois équipes vivent ici, et seulement ici :
 | `switch.yaml` | Équipe B | Équipe A (JWT de service), console du switch | `/api/switch` |
 | `token.yaml` | Équipe B | Équipe C (provisioning), app porteur, switch (détokenisation) | `/api/token` |
 | `issuer.yaml` | Équipe C | Équipe B (JWT de service), app porteur (boîte SMS) | `/api/issuer` |
+| `events.yaml` | Équipes B et C | B, C, A (Kafka) | topics `payment.reversal`, `payment.status` |
 
 Parcours d'une autorisation : front → `POST /api/acquirer/payments` → `POST /api/switch/authorizations`
 → `POST /api/issuer/authorizations` (puis `/otp/verify` pour un paiement en ligne).
@@ -25,12 +26,15 @@ Parcours d'une autorisation : front → `POST /api/acquirer/payments` → `POST 
   Front→A **15 s** · A→B **10 s** · B→C **5 s** · switch→token-service **1 s**.
   Un timeout B→C déclenche un reversal (`POST /api/issuer/reversals` ou Kafka `payment.reversal`), jamais
   un second débit ; la transaction reste EN_ATTENTE, jamais AUTORISEE par défaut.
-- Les événements Kafka (`payment.reversal`, `payment.status`, `clearing.file.ready`) sont décrits au lot L10.
+- **Événements Kafka** (`events.yaml`) : chaque topic est une pseudo-opération `POST /events/<topic>` dont le
+  corps est la valeur du message (mêmes outils : lint, openapi-diff, validation dans les tests). Clé =
+  `transactionId`, en-têtes `eventId`/`eventType`/`X-Transaction-Id`, outbox + `acks=all`, consommateurs
+  idempotents, `<topic>.DLT`. `clearing.file.ready` sera ajouté au lot L14.
 
 ## Types communs
 Le bloc `# ---- Types communs` (Amount, Currency, TransactionId, TransactionStatus, RefusalCode,
-PendingReason, Channel, MaskedPan, Pan, CardData, Problem) est **identique** dans les 4 fichiers, pour que
-chaque contrat reste autonome (génération de clients, validation). Le modifier dans les 4, même commit :
+PendingReason, Channel, MaskedPan, Pan, CardData, Problem) est **identique** dans les 5 fichiers, pour que
+chaque contrat reste autonome (génération de clients, validation). Le modifier dans les 5, même commit :
 ```bash
 contracts/check-common.sh          # échoue si un contrat diverge
 ```
@@ -45,11 +49,15 @@ contracts/check-common.sh
 - Contrats définis ensemble au Sprint 0, validés par l'encadrant avant toute ligne de code.
 - Toute modification = Pull Request sur ce dépôt, approuvée par les équipes concernées ; `info.version`
   suit le semver (ajout compatible → mineure, changement cassant → majeure, refusé par `openapi-diff` en CI).
-- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.1.0**).
+- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.2.0**).
 - Les équipes épinglent ce tag : `scripts/fetch-contracts.sh` (dépôts A, B, C) copie les specs du tag dans
   `target/contracts/` (non versionné), d'où partent les tests de contrat et la génération des clients du front.
 
 ## Historique
+- **contracts-v1.2.0** (L10) : nouveau contrat `events.yaml` (topics `payment.reversal` et `payment.status`,
+  messages `PaymentReversalRequested` et `PaymentStatusChanged`). Émetteur : `NOTHING_TO_RELEASE` couvre aussi
+  une transaction qui attendait un OTP, `TOMBSTONED` répond `ANNULEE`, accusé Kafka identique pour les voies HTTP
+  et Kafka du reversal.
 - **contracts-v1.1.0** (L08) : `MerchantRequest.userId` / `Merchant.userId` deviennent des UUID (claim `sub`
   des JWT ; changement de type accepté en mineure, aucun client ne l'utilisait encore). Acquéreur : issues du
   paiement précisées (switch injoignable, BIN inconnu, doublon en vol), OTP avec 403 et 503, rôles du statut.
