@@ -1,2 +1,3 @@
 com.cartati.commons.config.CartatiCommonsAutoConfiguration
 com.cartati.commons.security.CartatiSecurityAutoConfiguration
+com.cartati.commons.security.CartatiServiceAuthAutoConfiguration

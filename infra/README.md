@@ -5,6 +5,8 @@ Docker Compose de l'environnement commun, géré par la cellule DevOps (un réf�
 ```bash
 cd cartati-socle/infra
 cp .env.example .env              # remplir chaque mot de passe (Compose refuse de démarrer sinon)
+scripts/gen-jwt-key.sh >> .env    # clé de signature des JWT (puis retirer la ligne JWT_PRIVATE_KEY= vide)
+for v in ACQUIRER SWITCH TOKEN ISSUER; do echo "${v}_CLIENT_SECRET=$(openssl rand -hex 24)"; done  # à reporter
 docker compose up -d --build      # construit les images du socle et démarre tout
 docker compose ps                 # tous les conteneurs doivent être « healthy »
 docker compose down               # arrêt (les volumes sont conservés ; -v pour tout effacer)

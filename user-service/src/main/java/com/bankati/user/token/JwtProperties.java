@@ -1,6 +1,7 @@
 package com.bankati.user.token;
 
 import java.time.Duration;
+import java.util.Map;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
@@ -14,6 +15,9 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param refreshTokenTtl durée de vie d'un refresh token (révocable, à usage unique)
  * @param privateKey      clé privée RSA PKCS#8, en PEM ou en base64 sur une ligne (variable JWT_PRIVATE_KEY).
  *                        Vide : clé éphémère générée au démarrage (développement seulement, voir JwtConfig).
+ * @param serviceTokenTtl durée de vie d'un jeton de service (client credentials), redemandé automatiquement
+ * @param serviceClients  services autorisés à obtenir un jeton : identifiant → secret (variables *_CLIENT_SECRET).
+ *                        Un secret vide ou trop court désactive le client.
  */
 @ConfigurationProperties("cartati.jwt")
 public record JwtProperties(
@@ -21,6 +25,8 @@ public record JwtProperties(
         @DefaultValue("cartati") String audience,
         @DefaultValue("15m") Duration accessTokenTtl,
         @DefaultValue("8h") Duration refreshTokenTtl,
-        @DefaultValue("") String privateKey
+        @DefaultValue("") String privateKey,
+        @DefaultValue("5m") Duration serviceTokenTtl,
+        @DefaultValue Map<String, String> serviceClients
 ) {
 }
