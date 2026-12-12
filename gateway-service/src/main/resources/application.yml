@@ -29,6 +29,11 @@ spring:
           uri: lb://user-service
           predicates:
             - Path=/.well-known/jwks.json
+        # Équipe A (CFL-28) : boutique, terminal et espace commerçant (JWT MERCHANT ou ADMIN ; budget Front→A 15 s)
+        - id: acquirer-service
+          uri: lb://acquirer-service
+          predicates:
+            - Path=/api/acquirer/**
         # Équipe B (CFL-24) : console du switch (ADMIN, TEACHER : journal, mode panne). L'acquéreur appelle le
         # switch en direct sur le réseau interne ; les rôles sont revérifiés par le service (@PreAuthorize).
         - id: switch-service

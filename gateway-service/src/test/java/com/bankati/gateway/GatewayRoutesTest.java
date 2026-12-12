@@ -38,6 +38,7 @@ class GatewayRoutesTest {
         assertThat(byPath)
                 .containsEntry("/api/auth/**", URI.create("lb://user-service"))
                 .containsEntry("/api/users/**", URI.create("lb://user-service"))
+                .containsEntry("/api/acquirer/**", URI.create("lb://acquirer-service"))
                 .containsEntry("/api/switch/**", URI.create("lb://switch-service"))
                 .containsEntry("/api/issuer/**", URI.create("lb://issuer-service"));
     }

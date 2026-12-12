@@ -128,6 +128,7 @@ for i in 1 2 3 4 5; do curl -s -X POST $GW/api/auth/login -H 'Content-Type: appl
 | Préfixe | Service (Eureka) | Usage |
 |---|---|---|
 | `/api/auth/**`, `/api/users/**`, `/.well-known/jwks.json` | `user-service` | connexion, utilisateurs, clés publiques |
+| `/api/acquirer/**` | `acquirer-service` (équipe A) | boutique, terminal, espace commerçant (paiements, OTP, statut) |
 | `/api/switch/**` | `switch-service` (équipe B) | console du switch (journal, mode panne) |
 | `/api/issuer/**` | `issuer-service` (équipe C) | back-office émetteur, app porteur (cartes, SMS simulés) |
 
