@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: CARTATI Switch API (équipe B, switch interbancaire)
-  version: 1.1.0
+  version: 1.3.0
   description: |
     Switch interbancaire : routage de chaque demande vers l'émetteur selon le BIN (6 premiers chiffres),
     journal de toutes les transactions, timeout et reversal automatique, anti-fraude, mode panne.
@@ -150,8 +150,11 @@ paths:
       operationId: cancelAuthorization
       summary: Annuler une autorisation non capturée (annulation commerçant)
       description: |
-        AUTORISEE → ANNULEE : envoie un reversal `MERCHANT_CANCEL` à l'émetteur, qui libère la provision.
-        Idempotent. Rôle : service (acquéreur).
+        AUTORISEE → ANNULEE : envoie un reversal `MERCHANT_CANCEL` à l'émetteur (voie HTTP synchrone), qui
+        libère la provision. Idempotent : une transaction déjà ANNULEE est renvoyée sans rappeler l'émetteur.
+        Autre statut (EN_ATTENTE, REFUSEE, CAPTUREE...) : 409 `TRANSITION_INTERDITE`. Émetteur injoignable ou
+        muet : 503 `BANQUE_INDISPONIBLE`, le journal ne change pas et l'annulation peut être redemandée.
+        Rôle : service (acquéreur).
       x-timeout-ms: 10000
       parameters:
         - $ref: '#/components/parameters/TransactionIdPath'
@@ -169,6 +172,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 
   /api/switch/transactions/{transactionId}:
     get:
@@ -246,7 +251,13 @@ paths:
       tags: [captures]
       operationId: capture
       summary: Capturer une autorisation
-      description: "Relaie `POST /api/issuer/captures`. AUTORISEE → CAPTUREE. Idempotent. Rôle : service (acquéreur)."
+      description: |
+        Relaie `POST /api/issuer/captures`. AUTORISEE → CAPTUREE, montant ≤ montant autorisé (sinon 422
+        `MONTANT_SUPERIEUR_AUTORISE`). Idempotent sur `transactionId` : une transaction déjà capturée du même
+        montant est renvoyée sans rappeler l'émetteur, un autre montant donne 409 `IDEMPOTENCY_CONFLICT`.
+        Les refus de l'émetteur (404, 409, 422) sont relayés avec leur `code`. Émetteur injoignable ou muet :
+        503 `BANQUE_INDISPONIBLE`, journal inchangé, la capture peut être redemandée (C est idempotent).
+        Rôle : service (acquéreur).
       x-timeout-ms: 10000
       parameters:
         - $ref: '#/components/parameters/XTransactionId'
@@ -283,8 +294,10 @@ paths:
       operationId: refund
       summary: Rembourser tout ou partie d'une transaction capturée
       description: |
-        Relaie `POST /api/issuer/refunds`. Idempotent sur `refundId`. Somme des remboursements ≤ montant
-        capturé, sinon 422 `REMBOURSEMENT_EXCESSIF`. Rôle : service (acquéreur).
+        Relaie `POST /api/issuer/refunds` (transaction CAPTUREE ou REMBOURSEE, sinon 409 `TRANSITION_INTERDITE`).
+        Idempotent sur `refundId` (l'émetteur fait foi : le switch reporte son `refundedTotal`). Somme des
+        remboursements ≤ montant capturé, sinon 422 `REMBOURSEMENT_EXCESSIF`. Émetteur injoignable ou muet :
+        503 `BANQUE_INDISPONIBLE`, à redemander avec le même `refundId`. Rôle : service (acquéreur).
       x-timeout-ms: 10000
       parameters:
         - $ref: '#/components/parameters/XTransactionId'

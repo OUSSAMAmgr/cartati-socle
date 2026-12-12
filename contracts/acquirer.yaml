@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: CARTATI Acquirer API (équipe A, commerçant et banque acquéreur)
-  version: 1.1.0
+  version: 1.3.0
   description: |
     Banque du commerçant : paiements (boutique en ligne, terminal, QR du portefeuille), OTP, statut,
     annulation, capture, remboursements, relevé journalier.
@@ -234,7 +234,10 @@ paths:
       tags: [payments]
       operationId: cancelPayment
       summary: Annuler un paiement autorisé non capturé
-      description: AUTORISEE → ANNULEE (la provision du porteur est libérée). Idempotent. Rôle MERCHANT.
+      description: |
+        AUTORISEE → ANNULEE (la provision du porteur est libérée). Idempotent : un paiement déjà ANNULEE est
+        renvoyé tel quel. Autre statut : 409 `TRANSITION_INTERDITE`. Switch ou émetteur indisponible : 503
+        `BANQUE_INDISPONIBLE`, le paiement reste AUTORISEE. Rôle MERCHANT (propriétaire du paiement).
       x-timeout-ms: 15000
       parameters:
         - $ref: '#/components/parameters/TransactionIdPath'
@@ -262,7 +265,11 @@ paths:
       operationId: capturePayment
       summary: Capturer un paiement autorisé
       description: |
-        AUTORISEE → CAPTUREE. Montant ≤ montant autorisé (par défaut : la totalité). Idempotent. Rôle MERCHANT.
+        AUTORISEE → CAPTUREE. Montant ≤ montant autorisé (par défaut : la totalité), sinon 422
+        `MONTANT_SUPERIEUR_AUTORISE` ; le reliquat de la provision est libéré chez l'émetteur. Idempotent : un
+        paiement déjà capturé du même montant est renvoyé tel quel, un autre montant donne 409
+        `IDEMPOTENCY_CONFLICT`. Switch ou émetteur indisponible : 503 `BANQUE_INDISPONIBLE`, le paiement reste
+        AUTORISEE et la capture peut être redemandée. Rôle MERCHANT (propriétaire du paiement).
       x-timeout-ms: 15000
       parameters:
         - $ref: '#/components/parameters/TransactionIdPath'
@@ -300,8 +307,13 @@ paths:
       operationId: refundPayment
       summary: Rembourser tout ou partie d'un paiement capturé
       description: |
-        `refundId` (UUID généré par le front) est la clé d'idempotence (`Idempotency-Key`). Somme des
-        remboursements ≤ montant capturé, sinon 422 `REMBOURSEMENT_EXCESSIF`. Rôle MERCHANT.
+        `refundId` (UUID généré par le front) est la clé d'idempotence (`Idempotency-Key`) : le même
+        remboursement renvoyé produit un seul crédit et la même réponse (`Idempotent-Replayed: true`) ; le même
+        `refundId` avec un autre montant ou un autre paiement : 409 `IDEMPOTENCY_CONFLICT`. Paiement CAPTUREE
+        (ou REMBOURSEE), sinon 409 `TRANSITION_INTERDITE`. Somme des remboursements ≤ montant capturé, sinon 422
+        `REMBOURSEMENT_EXCESSIF` (contrôlé sous verrou chez l'émetteur). Remboursement total : REMBOURSEE.
+        Switch ou émetteur indisponible : 503 `BANQUE_INDISPONIBLE`, à redemander avec le même `refundId`.
+        Rôle MERCHANT (propriétaire du paiement).
       x-timeout-ms: 15000
       parameters:
         - $ref: '#/components/parameters/TransactionIdPath'
@@ -337,6 +349,7 @@ paths:
       tags: [refunds]
       operationId: listRefunds
       summary: Remboursements d'un paiement
+      description: "Rôles : MERCHANT (ses paiements, sinon 403) ou ADMIN."
       x-timeout-ms: 15000
       parameters:
         - $ref: '#/components/parameters/TransactionIdPath'
@@ -351,6 +364,8 @@ paths:
                   $ref: '#/components/schemas/Refund'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -410,8 +425,12 @@ paths:
       operationId: getDailyStatement
       summary: Relevé journalier du commerçant
       description: |
-        Totaux par statut pour une journée UTC. `Accept: text/csv` renvoie l'export CSV
-        (`transactionId;createdAt;status;amount;refundedAmount;maskedPan`). Rôle MERCHANT ou ADMIN.
+        Paiements créés pendant la journée UTC `date` : nombre et montant par statut (les 6 statuts, même à
+        zéro). `refundedAmount` = remboursements effectués ce jour-là (y compris sur des paiements plus anciens) ;
+        `netAmount` = montant capturé des paiements du jour − `refundedAmount`. `Accept: text/csv` renvoie
+        l'export CSV d'une ligne par paiement du jour, séparateur `;`, en-tête
+        `transactionId;createdAt;status;amount;refundedAmount;maskedPan` (montants en centimes).
+        Rôle MERCHANT (son commerçant ; `merchantId` ignoré) ou ADMIN (`merchantId` obligatoire, sinon 400).
       x-timeout-ms: 15000
       parameters:
         - name: date
