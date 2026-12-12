@@ -29,6 +29,8 @@
         <java.version>21</java.version>
         <spring-cloud.version>2023.0.3</spring-cloud.version>
         <springdoc.version>2.6.0</springdoc.version>
+        <!-- Remplace la 1.19.8 de Spring Boot 3.3 : Docker Engine 29 refuse l'ancienne API de docker-java (400) -->
+        <testcontainers.version>1.21.4</testcontainers.version>
     </properties>
 
     <dependencyManagement>

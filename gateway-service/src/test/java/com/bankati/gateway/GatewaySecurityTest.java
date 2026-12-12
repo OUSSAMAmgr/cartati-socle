@@ -28,7 +28,7 @@ import okhttp3.mockwebserver.RecordedRequest;
  * transmis en aval (en-têtes d'identité).
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "eureka.client.enabled=false")
+        properties = {"eureka.client.enabled=false", "cartati.rate-limit.enabled=false"})
 class GatewaySecurityTest {
 
     static final TestJwts TOKENS = new TestJwts();
