@@ -5,10 +5,10 @@ Les contrats OpenAPI 3 des trois équipes vivent ici, et seulement ici :
 | Fichier | Propriétaire | Appelé par | Préfixe |
 |---|---|---|---|
 | `acquirer.yaml` | Équipe A | front (boutique, terminal, espace commerçant) | `/api/acquirer` |
-| `switch.yaml` | Équipe B | Équipe A (JWT de service), console du switch | `/api/switch` |
+| `switch.yaml` | Équipe B | Équipe A et C (JWT de service), console du switch | `/api/switch` |
 | `token.yaml` | Équipe B | Équipe C (provisioning), app porteur, switch (détokenisation) | `/api/token` |
-| `issuer.yaml` | Équipe C | Équipe B (JWT de service), app porteur (boîte SMS) | `/api/issuer` |
-| `events.yaml` | Équipes B et C | B, C, A (Kafka) | topics `payment.reversal`, `payment.status` |
+| `issuer.yaml` | Équipe C | Équipe B (JWT de service), app porteur (boîte SMS), back-office (écarts) | `/api/issuer` |
+| `events.yaml` | Équipes B et C | B, C, A (Kafka) | topics `payment.reversal`, `payment.status`, `clearing.file.ready` |
 
 Parcours d'une autorisation : front → `POST /api/acquirer/payments` → `POST /api/switch/authorizations`
 → `POST /api/issuer/authorizations` (puis `/otp/verify` pour un paiement en ligne).
@@ -29,7 +29,9 @@ Parcours d'une autorisation : front → `POST /api/acquirer/payments` → `POST 
 - **Événements Kafka** (`events.yaml`) : chaque topic est une pseudo-opération `POST /events/<topic>` dont le
   corps est la valeur du message (mêmes outils : lint, openapi-diff, validation dans les tests). Clé =
   `transactionId`, en-têtes `eventId`/`eventType`/`X-Transaction-Id`, outbox + `acks=all`, consommateurs
-  idempotents, `<topic>.DLT`. `clearing.file.ready` sera ajouté au lot L14.
+  idempotents, `<topic>.DLT`. Seul `clearing.file.ready` a pour clé le `fileId` (un fichier, pas une transaction).
+- **Compensation** : la journée `D` couvre `[D-1 23:00Z, D 23:00Z)` ; captures et remboursements horodatés par
+  l'émetteur (qui fait foi), donc rapprochés sur les mêmes instants des deux côtés.
 
 ## Types communs
 Le bloc `# ---- Types communs` (Amount, Currency, TransactionId, TransactionStatus, RefusalCode,
@@ -49,11 +51,16 @@ contracts/check-common.sh
 - Contrats définis ensemble au Sprint 0, validés par l'encadrant avant toute ligne de code.
 - Toute modification = Pull Request sur ce dépôt, approuvée par les équipes concernées ; `info.version`
   suit le semver (ajout compatible → mineure, changement cassant → majeure, refusé par `openapi-diff` en CI).
-- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.3.0**).
+- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.4.0**).
 - Les équipes épinglent ce tag : `scripts/fetch-contracts.sh` (dépôts A, B, C) copie les specs du tag dans
   `target/contracts/` (non versionné), d'où partent les tests de contrat et la génération des clients du front.
 
 ## Historique
+- **contracts-v1.4.0** (L14) : compensation et réconciliation. Switch : `POST|GET /api/switch/clearing/files`,
+  `GET /api/switch/clearing/files/{fileId}` et `/content` (CSV `H`/`D`/`T`, empreinte SHA-256, journée de
+  compensation coupée à 23h00 UTC). Événements : topic `clearing.file.ready` (`ClearingFileReady`, clé `fileId`).
+  Émetteur : `GET|POST /api/issuer/reconciliations`, `GET /api/issuer/reconciliations/{id}` (écarts
+  `MANQUANT_CHEZ_EMETTEUR`, `MANQUANT_DANS_FICHIER`, `MONTANT_DIFFERENT`). Ajouts seulement (mineure).
 - **contracts-v1.3.0** (L13) : cycle de vie après l'autorisation. Switch : 503 `BANQUE_INDISPONIBLE` sur
   l'annulation (émetteur injoignable), idempotence de la capture (même montant rejoué, autre montant 409) et
   des remboursements (le `refundedTotal` de l'émetteur fait foi). Acquéreur : issues de l'annulation, de la
