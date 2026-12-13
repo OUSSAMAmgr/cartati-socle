@@ -67,6 +67,19 @@ export function callBatch(requests, chunk) {
   return out;
 }
 
+// GET répétés jusqu'à 4 réponses non 5xx d'affilée (donc sur chaque réplique de la gateway) : sur une stack
+// fraîche, la première requête vers un service (JVM froide, JWKS, pools) peut dépasser le délai de Nginx.
+export function warmup(token, paths) {
+  for (const path of paths) {
+    let ok = 0;
+    for (let attempt = 1; ok < 4; attempt++) {
+      if (attempt > 90) throw new Error(`${path} ne répond pas après 90 essais`);
+      const res = http.get(BASE_URL + path, headers(token));
+      if (res.status === 0 || res.status >= 500) { ok = 0; sleep(2); } else ok++;
+    }
+  }
+}
+
 export function login(phone, password) {
   const res = call('POST', '/api/auth/login', { phoneNumber: phone, password }, null, 200);
   if (res.json('passwordChangeRequired') !== false) {
@@ -77,10 +90,21 @@ export function login(phone, password) {
 
 // Utilisateur créé par l'admin ; connecté (mot de passe provisoire remplacé) seulement si withToken.
 export function createUser(adminToken, role, runId, withToken) {
-  const phone = `06${digits(8)}`;
-  const res = call('POST', '/api/users', {
-    phoneNumber: phone, firstName: 'K6', lastName: `${role}-${runId}`, nationalId: `K6${digits(8)}`, role,
-  }, adminToken, 201);
+  // Un POST expiré a pu aboutir quand même : le rejeu répondrait 409 (téléphone déjà pris). Chaque essai
+  // crée donc un utilisateur NEUF (autre téléphone) ; un éventuel orphelin sans porteur ni commerçant est sans effet.
+  let res;
+  let phone;
+  for (let attempt = 1; ; attempt++) {
+    phone = `06${digits(8)}`;
+    res = http.post(`${BASE_URL}/api/users`, JSON.stringify({
+      phoneNumber: phone, firstName: 'K6', lastName: `${role}-${runId}`, nationalId: `K6${digits(8)}`, role,
+    }), headers(adminToken));
+    if (res.status === 201) break;
+    if (attempt >= 8 || (res.status !== 409 && res.status !== 429 && res.status !== 0 && res.status < 500)) {
+      throw new Error(`POST /api/users : HTTP ${res.status} (attendu 201) ${res.body}`);
+    }
+    sleep(Math.min(attempt, 4));
+  }
   const user = { id: res.json('user.id'), phone };
   if (!withToken) return user;
   const temp = res.json('temporaryPassword');

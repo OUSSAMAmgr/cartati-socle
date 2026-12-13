@@ -24,7 +24,7 @@ import http from 'k6/http';
 import exec from 'k6/execution';
 import { check } from 'k6';
 import { Counter, Rate } from 'k6/metrics';
-import { BASE_URL, call, createCards, createMerchants, login, uuid } from './lib.js';
+import { BASE_URL, call, createCards, createMerchants, login, uuid, warmup } from './lib.js';
 
 const RATE = parseInt(__ENV.K6_RATE || '300', 10);
 const START_RATE = parseInt(__ENV.K6_START_RATE || '10', 10);
@@ -76,6 +76,8 @@ export function setup() {
   console.log(`RUN_ID=${runId} cible=${RATE}/s commerçants=${MERCHANTS} porteurs=${HOLDERS} cartes=${CARDS}`);
 
   const admin = login(adminPhone, adminPassword);
+  warmup(admin, ['/api/users/me', '/api/acquirer/merchants/me', '/api/issuer/cardholders/me',
+    `/api/switch/transactions/${uuid()}`]);
   const merchants = createMerchants(admin, MERCHANTS, runId);
   // Chaque compte finance sa part du test (plus une marge) : un refus SOLDE_INSUFFISANT fausserait la mesure
   const seconds = 60 * 6;
@@ -138,20 +140,22 @@ export default function (data) {
     return;
   }
 
-  // Double envoi simultané (double clic, retry réseau) : un seul débit, une seule décision.
-  // Le perdant relit le paiement du gagnant : 201 (décision rejouée) ou 202 (encore EN_ATTENTE).
+  // Double envoi simultané (double clic, retry réseau) : un seul débit, une seule décision. On ne sait pas
+  // laquelle des deux requêtes gagne : le perdant relit le paiement du gagnant, 201 (décision rejouée) ou 202
+  // (gagnant encore en vol, EN_ATTENTE). La décision du paiement est donc celle de la réponse 201.
+  // Tag distinct : ces paires ne comptent pas dans les seuils de latence des autorisations simples.
   const dupParams = Object.assign({}, params, { tags: { name: 'authorize_duplicate' } });
   const [first, second] = http.batch([
-    ['POST', `${BASE_URL}/api/acquirer/payments`, body, params],
+    ['POST', `${BASE_URL}/api/acquirer/payments`, body, dupParams],
     ['POST', `${BASE_URL}/api/acquirer/payments`, body, dupParams],
   ]);
-  const s1 = record(first);
-  let s2 = '';
-  try { s2 = second.json('status') || ''; } catch (e) { /* corps non JSON */ }
-  const consistent = [201, 202].includes(second.status)
-    && (second.status === 202 || first.status !== 201 || s1 === s2);
+  const statusOf = (r) => { try { return r.json('status') || ''; } catch (e) { return ''; } };
+  const consistent = [201, 202].includes(first.status) && [201, 202].includes(second.status)
+    && (first.status !== 201 || second.status !== 201 || statusOf(first) === statusOf(second));
   if (!consistent) duplicateMismatch.add(1);
-  check(first, { 'paiement 201 AUTORISEE': () => first.status === 201 && s1 === 'AUTORISEE' });
+  const decision = second.status === 201 && first.status !== 201 ? second : first;
+  const status = record(decision);
+  check(decision, { 'paiement 201 AUTORISEE': () => decision.status === 201 && status === 'AUTORISEE' });
   check(second, { 'doublon : même décision (ou EN_ATTENTE)': () => consistent });
 }
 
