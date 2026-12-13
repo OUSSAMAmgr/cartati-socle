@@ -116,7 +116,7 @@ login() {
 }
 
 # create_user <rôle> : crée un utilisateur avec le jeton $ADMIN_TOKEN, remplace son mot de passe provisoire
-# et remplit NEW_USER_ID, NEW_USER_PHONE, NEW_USER_TOKEN.
+# et remplit NEW_USER_ID, NEW_USER_PHONE, NEW_USER_PASSWORD, NEW_USER_TOKEN.
 create_user() {
   local role="$1" phone national temp password
   phone="06$(digits 8)"
@@ -133,6 +133,7 @@ create_user() {
     "{\"currentPassword\":\"$temp\",\"newPassword\":\"$password\"}"
   [ "${HTTP_STATUS:0:1}" = 2 ] || die "changement du mot de passe $role : HTTP $HTTP_STATUS $HTTP_BODY"
   NEW_USER_PHONE="$phone"
+  NEW_USER_PASSWORD="$password"
   NEW_USER_TOKEN="$(login "$phone" "$password")"
 }
 
@@ -192,7 +193,7 @@ otp_of() {
 }
 
 # prepare_world : admin connecté (ADMIN_TOKEN), services préchauffés, commerçant (MERCHANT_ID, MERCHANT_TOKEN),
-# porteur (CLIENT_TOKEN) et compte crédité de 1 000,00 MAD (ACCOUNT_ID). Les cartes sont émises par le scénario.
+# porteur (CLIENT_TOKEN, CLIENT_PHONE, CLIENT_PASSWORD) et compte crédité de 1 000,00 MAD (ACCOUNT_ID). Les cartes sont émises par le scénario.
 prepare_world() {
   section "Préparation : admin, commerçant (A), porteur, compte et cartes (C)"
   http GET /nginx-health
@@ -221,7 +222,7 @@ prepare_world() {
   pay "$(uuid)" "$(luhn_pan 453210)" 12 2030 123 100 POS
 
   create_user CLIENT
-  CLIENT_TOKEN="$NEW_USER_TOKEN"
+  CLIENT_TOKEN="$NEW_USER_TOKEN"; CLIENT_PHONE="$NEW_USER_PHONE"; CLIENT_PASSWORD="$NEW_USER_PASSWORD"
   TOKEN="$ADMIN_TOKEN" http POST /api/issuer/cardholders \
     "{\"userId\":\"$NEW_USER_ID\",\"firstName\":\"Porteur\",\"lastName\":\"E2E\",\"phoneNumber\":\"$NEW_USER_PHONE\"}"
   expect_status 201 "création du porteur"
