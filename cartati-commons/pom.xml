@@ -87,6 +87,12 @@
             <artifactId>spring-jdbc</artifactId>
             <optional>true</optional>
         </dependency>
+        <!-- Métriques de l'outbox (OutboxMetrics) : fourni par spring-boot-starter-actuator du service -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+            <optional>true</optional>
+        </dependency>
 
         <!-- Tests -->
         <dependency>

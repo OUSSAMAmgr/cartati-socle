@@ -1,0 +1,13 @@
+# Dashboards provisionnés au démarrage de Grafana (L16, CFL-48). Fichiers JSON : infra/grafana/dashboards/
+# Modifiés dans l'interface, ils ne sont pas sauvegardés : exporter le JSON et le remplacer ici.
+apiVersion: 1
+providers:
+  - name: cartati
+    folder: CARTATI
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

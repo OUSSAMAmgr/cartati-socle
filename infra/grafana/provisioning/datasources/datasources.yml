@@ -1,4 +1,4 @@
-# Sources de données provisionnées au démarrage de Grafana (les dashboards arrivent au lot L16)
+# Sources de données provisionnées au démarrage de Grafana (dashboards : provisioning/dashboards)
 apiVersion: 1
 datasources:
   - name: Prometheus
