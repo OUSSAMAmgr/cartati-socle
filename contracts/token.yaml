@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: CARTATI Token API (équipe B, tokenisation du portefeuille mobile)
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Token vault du portefeuille mobile : le vrai numéro de carte (PAN) n'est **jamais** stocké sur le
     téléphone. Le téléphone ne détient qu'un token ; chaque paiement utilise un cryptogramme à usage unique.
@@ -45,8 +45,11 @@ paths:
       operationId: provisionToken
       summary: Enregistrer une carte dans le portefeuille (provisioning)
       description: |
-        Appelé par l'émetteur (rôle service), qui seul connaît le PAN. Idempotent sur (`cardId`, `deviceId`) :
-        une carte déjà enregistrée sur ce téléphone renvoie le même token.
+        Appelé par l'émetteur (jeton de service de `issuer-service`), qui seul connaît le PAN. Idempotent sur
+        (`cardId`, `deviceId`) : une carte déjà enregistrée et active sur ce téléphone renvoie le même token ;
+        après une suppression (SUSPENDED), un nouveau provisioning crée un nouveau token. PAN invalide (Luhn)
+        → 400 `VALIDATION_ERROR`. `userId` (claim `sub` du porteur) permet au porteur de lister et d'utiliser
+        ses tokens : un token sans `userId` n'est utilisable par aucun porteur.
       x-timeout-ms: 5000
       requestBody:
         required: true
@@ -71,7 +74,7 @@ paths:
       tags: [tokens]
       operationId: listTokens
       summary: Tokens du porteur connecté
-      description: "Rôle : CLIENT (ses propres tokens)."
+      description: "Rôles : CLIENT (ses propres tokens, ceux dont le `userId` est son `sub`), service émetteur, ADMIN, AGENT (tous, filtrés par `cardId`)."
       x-timeout-ms: 5000
       parameters:
         - name: cardId
@@ -97,7 +100,7 @@ paths:
       tags: [tokens]
       operationId: suspendToken
       summary: Supprimer un token (téléphone perdu, retrait du portefeuille)
-      description: "Le token passe à SUSPENDED ; tout cryptogramme ultérieur est refusé. Rôles : CLIENT propriétaire, service émetteur."
+      description: "Le token passe à SUSPENDED ; tout cryptogramme ultérieur est refusé. Idempotent (déjà suspendu : 204). Rôles : CLIENT propriétaire, service émetteur."
       x-timeout-ms: 5000
       parameters:
         - $ref: '#/components/parameters/TokenPath'
@@ -152,9 +155,11 @@ paths:
       operationId: detokenize
       summary: Vérifier le cryptogramme et retrouver le PAN
       description: |
-        Réservé au switch (rôle service, réseau interne). Vérifie, dans l'ordre : token actif, cryptogramme
-        valide pour ce montant, non expiré (60 s), jamais utilisé, ATC strictement supérieur au dernier ATC
-        accepté. Le cryptogramme est consommé de façon atomique (deux appels simultanés → un seul succès).
+        Réservé au switch (jeton de service de `switch-service`, réseau interne : la gateway n'expose que
+        `/api/token/tokens/**`). Vérifie, dans l'ordre : token actif, cryptogramme valide pour ce montant, non
+        expiré (60 s), jamais utilisé, ATC strictement supérieur au dernier ATC accepté. Le cryptogramme est
+        consommé de façon atomique (deux appels simultanés → un seul succès). Le même `transactionId` rejoué
+        avec le même cryptogramme reçoit la même réponse (idempotent) ; un autre `transactionId` → rejeu.
         Échec : 422 avec `TOKEN_INACTIF`, `CRYPTOGRAMME_INVALIDE`, `CRYPTOGRAMME_EXPIRE` ou
         `CRYPTOGRAMME_REJOUE` ; le switch refuse alors avec `FRAUDE_SUSPECTEE`.
       x-timeout-ms: 1000
@@ -361,6 +366,10 @@ components:
           type: string
           format: uuid
           description: Porteur (propriétaire du token)
+        userId:
+          type: string
+          format: uuid
+          description: Compte utilisateur du porteur (claim `sub` de son JWT CLIENT) ; ajouté en 1.1.0
         deviceId:
           type: string
           maxLength: 128

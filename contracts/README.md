@@ -51,11 +51,15 @@ contracts/check-common.sh
 - Contrats définis ensemble au Sprint 0, validés par l'encadrant avant toute ligne de code.
 - Toute modification = Pull Request sur ce dépôt, approuvée par les équipes concernées ; `info.version`
   suit le semver (ajout compatible → mineure, changement cassant → majeure, refusé par `openapi-diff` en CI).
-- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.4.0**).
+- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.5.0**).
 - Les équipes épinglent ce tag : `scripts/fetch-contracts.sh` (dépôts A, B, C) copie les specs du tag dans
   `target/contracts/` (non versionné), d'où partent les tests de contrat et la génération des clients du front.
 
 ## Historique
+- **contracts-v1.5.0** (L15) : token-service (`token.yaml` 1.1.0). `ProvisioningRequest.userId` facultatif
+  (claim `sub` du porteur, qui liste et utilise ainsi ses tokens) ; appelants précisés (provisioning par
+  `issuer-service`, détokenisation par `switch-service` seulement, absente de la gateway) ; suppression
+  idempotente ; détokenisation idempotente pour un même `transactionId`. Ajouts seulement (mineure).
 - **contracts-v1.4.0** (L14) : compensation et réconciliation. Switch : `POST|GET /api/switch/clearing/files`,
   `GET /api/switch/clearing/files/{fileId}` et `/content` (CSV `H`/`D`/`T`, empreinte SHA-256, journée de
   compensation coupée à 23h00 UTC). Événements : topic `clearing.file.ready` (`ClearingFileReady`, clé `fileId`).
