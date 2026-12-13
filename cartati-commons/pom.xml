@@ -17,7 +17,8 @@
         Types et règles partagés par les services des 3 équipes : Money (centimes), TransactionStatus,
         RefusalCode, Luhn, masquage du PAN (code et logs), X-Transaction-Id dans le MDC,
         BusinessException / ProblemDetail, configuration Jackson stricte, validation des JWT (Resource Server),
-        Kafka (outbox transactionnelle, consommateurs idempotents, DLT). Une seule copie, versionnée.
+        Kafka (outbox transactionnelle, consommateurs idempotents, DLT), traçage OpenTelemetry (transactionId
+        en baggage et en tag de span). Une seule copie, versionnée.
     </description>
 
     <dependencies>
@@ -48,6 +49,18 @@
         <dependency>
             <groupId>ch.qos.logback</groupId>
             <artifactId>logback-classic</artifactId>
+        </dependency>
+
+        <!-- Traçage distribué (CFL-47) : Micrometer Tracing + pont OpenTelemetry + export OTLP vers Jaeger.
+             L'auto-configuration est celle de spring-boot-actuator (présent dans chaque service) ; l'export
+             n'est créé que si management.otlp.tracing.endpoint est renseigné (Compose : http://jaeger:4318/v1/traces). -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-tracing-bridge-otel</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-exporter-otlp</artifactId>
         </dependency>
 
         <!-- Fournis par le service qui utilise commons (spring-boot-starter-web) -->
@@ -94,6 +107,17 @@
         <dependency>
             <groupId>org.springframework.security</groupId>
             <artifactId>spring-security-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Traçage : auto-configuration actuator et spans capturés en mémoire -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.opentelemetry</groupId>
+            <artifactId>opentelemetry-sdk-testing</artifactId>
             <scope>test</scope>
         </dependency>
         <!-- Outbox et DLT sur un vrai PostgreSQL et un vrai Kafka (Docker requis) -->
