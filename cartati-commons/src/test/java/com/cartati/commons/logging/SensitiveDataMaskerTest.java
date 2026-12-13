@@ -56,6 +56,28 @@ class SensitiveDataMaskerTest {
     }
 
     @Test
+    void uuid_with_digit_groups_is_kept_whole_while_a_pan_next_to_it_is_masked() {
+        // Bug L11 : « 4123-9456-123456aac051 » ressemblait à 4 groupes de chiffres → UUID à moitié masqué
+        String uuid = "70a5271b-a365-4123-9456-123456aac051";
+        assertThat(SensitiveDataMasker.mask("tx=" + uuid + " pan=4111111111111111 corr=" + uuid.toUpperCase()))
+                .isEqualTo("tx=" + uuid + " pan=411111******1111 corr=" + uuid.toUpperCase());
+        String allDigits = "12345678-1234-1234-1234-123456789012";
+        assertThat(SensitiveDataMasker.mask("[" + allDigits + "]")).isEqualTo("[" + allDigits + "]");
+    }
+
+    @Test
+    void trace_id_is_kept_whole() {
+        String traceId = "4bf92f35774111111111111111114736";
+        assertThat(SensitiveDataMasker.mask("trace=" + traceId)).isEqualTo("trace=" + traceId);
+    }
+
+    @Test
+    void pan_grouped_by_dashes_is_still_masked() {
+        assertThat(SensitiveDataMasker.mask("carte 4111-1111-1111-1111 refusée"))
+                .isEqualTo("carte 411111******1111 refusée");
+    }
+
+    @Test
     void null_and_empty_are_returned_as_is() {
         assertThat(SensitiveDataMasker.mask(null)).isNull();
         assertThat(SensitiveDataMasker.mask("")).isEmpty();

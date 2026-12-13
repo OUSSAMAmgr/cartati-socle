@@ -6,6 +6,9 @@ server:
 spring:
   application:
     name: gateway-service
+  # Traçage (CFL-47) : le contexte de trace suit les opérateurs Reactor (logs avec traceId, span client vers le service)
+  reactor:
+    context-propagation: auto
   data:
     redis:
       # Compose : SPRING_DATA_REDIS_HOST=redis et SPRING_DATA_REDIS_PASSWORD (x-spring-env)

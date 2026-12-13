@@ -19,7 +19,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import com.cartati.commons.tracing.TransactionTracing;
 import com.cartati.commons.web.TransactionContext;
+
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
 
 /**
  * Relais de l'outbox : publie sur Kafka les lignes de {@code outbox_events} pas encore publiées, dans l'ordre
@@ -34,6 +38,9 @@ import com.cartati.commons.web.TransactionContext;
  *       même ligne en parallèle ;</li>
  *   <li>Kafka indisponible : le lot s'arrête au premier échec (ordre conservé), les lignes restent en base et
  *       sont reprises au tour suivant ; le métier, lui, continue de fonctionner.</li>
+ *   <li>chaque publication est une observation {@code cartati.outbox.publish} (span tagué {@code transactionId},
+ *       parent du span producteur Kafka puis du consommateur : la trace suit l'événement jusqu'à l'autre équipe ;
+ *       métrique {@code cartati_outbox_publish_seconds{topic,outcome}}).</li>
  * </ul>
  */
 public class OutboxRelay implements SmartLifecycle {
@@ -46,6 +53,7 @@ public class OutboxRelay implements SmartLifecycle {
     private final KafkaTemplate<String, String> kafka;
     private final CartatiKafkaProperties.Outbox settings;
     private final Clock clock;
+    private final ObservationRegistry observations;
 
     private ScheduledExecutorService scheduler;
     private volatile boolean running;
@@ -53,6 +61,12 @@ public class OutboxRelay implements SmartLifecycle {
 
     public OutboxRelay(JdbcTemplate jdbc, TransactionTemplate transactions, KafkaTemplate<String, String> kafka,
                        CartatiKafkaProperties properties, Clock clock) {
+        this(jdbc, transactions, kafka, properties, clock, ObservationRegistry.NOOP);
+    }
+
+    public OutboxRelay(JdbcTemplate jdbc, TransactionTemplate transactions, KafkaTemplate<String, String> kafka,
+                       CartatiKafkaProperties properties, Clock clock, ObservationRegistry observations) {
+        this.observations = observations;
         this.jdbc = jdbc;
         this.transactions = transactions;
         this.kafka = kafka;
@@ -91,6 +105,25 @@ public class OutboxRelay implements SmartLifecycle {
     }
 
     private boolean publish(Pending event) {
+        Observation observation = Observation.createNotStarted("cartati.outbox.publish", observations)
+                .contextualName("outbox " + event.topic())
+                .lowCardinalityKeyValue("topic", event.topic())
+                .lowCardinalityKeyValue("outcome", "SUCCESS")
+                .highCardinalityKeyValue(TransactionTracing.KEY, event.transactionId().toString())
+                .highCardinalityKeyValue("event.type", event.eventType())
+                .start();
+        try (Observation.Scope scope = observation.openScope()) {
+            boolean published = send(event);
+            if (!published) {
+                observation.lowCardinalityKeyValue("outcome", "FAILURE");
+            }
+            return published;
+        } finally {
+            observation.stop();
+        }
+    }
+
+    private boolean send(Pending event) {
         try (TransactionContext.Scope ignored = TransactionContext.open(event.transactionId())) {
             ProducerRecord<String, String> record = new ProducerRecord<>(event.topic(), event.key(), event.payload());
             record.headers().add(KafkaHeaders.EVENT_ID, KafkaHeaders.bytes(event.id().toString()));
