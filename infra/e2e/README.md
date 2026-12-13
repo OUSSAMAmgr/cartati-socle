@@ -10,7 +10,7 @@ for c in equipe-c equipe-b equipe-a; do               # services d'équipe (imag
   DEPLOY_PULL=0 scripts/deploy.sh "$c" latest
 done
 E2E_ADMIN_PASSWORD='<mot de passe actuel de l admin>' e2e/run-all.sh            # jalon1, reversal, fraude
-E2E_ADMIN_PASSWORD='<mot de passe actuel de l admin>' e2e/run-all.sh --faults   # + mode panne (~5 min de plus)
+E2E_ADMIN_PASSWORD='<mot de passe actuel de l admin>' e2e/run-all.sh --faults   # + mode panne et matrice (~15 min de plus)
 ```
 
 | Variable | Défaut | Rôle |
@@ -111,3 +111,20 @@ complet renvoyé, paiement autorisé et débité une fois, doublon rejoué, **m�
 REFUSEE / FRAUDE_SUSPECTEE décidé par le switch (émetteur `TOKEN_SERVICE`), solde inchangé**, QR d'un autre
 montant ou plus ancien qu'un QR déjà payé refusé, détokenisation absente de la gateway (404), token suspendu
 → 409 `TOKEN_INACTIF`. Rejouable (nouveaux utilisateurs et carte à chaque passage).
+
+## `matrix.sh` : chaque opération sous chaque mode panne (lot L17, `run-all.sh --faults`)
+Matrice 5 pannes × 5 opérations : SLOW_BANK 1,5 s, DUPLICATE_MESSAGE, SLOW_BANK 8 s, LOST_RESPONSE, BANK_DOWN ×
+autorisation POS, OTP e-commerce, capture, annulation, remboursement. La panne n'est active que pendant
+l'opération ; après chaque opération, le solde du porteur (disponible ET provision) doit être EXACTEMENT celui
+qu'impose l'état final du paiement. Comportements vérifiés :
+
+| Opération | Panne laissant passer la décision (SLOW 1,5 s, DUPLICATE) | Décision perdue (SLOW 8 s, LOST_RESPONSE, BANK_DOWN) |
+|---|---|---|
+| Autorisation POS | 201 AUTORISEE, un débit | 202 EN_ATTENTE puis ANNULEE (reversal) ; BANK_DOWN : 201 REFUSEE BANQUE_INDISPONIBLE |
+| OTP | 200 AUTORISEE, un débit | EN_ATTENTE puis ANNULEE (reversal), le nouvel envoi du code ne débite pas ; BANK_DOWN : REFUSEE |
+| Capture | 200 CAPTUREE | 503, paiement inchangé ; même capture rejouée → CAPTUREE, provision consommée une fois |
+| Annulation | 200 ANNULEE | 503, paiement inchangé ; rejouée → ANNULEE, provision libérée une fois |
+| Remboursement | 201, crédit unique | 503 ; même `refundId` rejoué → 201, crédit unique (LOST_RESPONSE : C avait crédité, rejeu sans 2e crédit) |
+
+Fin : invariants I1 à I3 du ledger de l'émetteur (`infra/k6/check-ledger.sh`) et aucun PAN complet dans les
+journaux. Durée ~6 à 10 min (attentes de reversal et de refermeture du circuit).
