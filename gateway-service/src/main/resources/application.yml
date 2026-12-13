@@ -40,6 +40,12 @@ spring:
           uri: lb://switch-service
           predicates:
             - Path=/api/switch/**
+        # Équipe B (CFL-46) : portefeuille de l'app porteur (tokens, cryptogrammes). Seulement /api/token/tokens/** :
+        # la détokenisation (/api/token/detokenize, PAN complet) reste sur le réseau interne, switch → token-service.
+        - id: token-service
+          uri: lb://token-service
+          predicates:
+            - Path=/api/token/tokens/**
         # Équipe C (CFL-24) : back-office de l'émetteur et app porteur (cartes, notifications SMS simulées)
         - id: issuer-service
           uri: lb://issuer-service
