@@ -82,6 +82,8 @@ services:
       dockerfile: gateway-service/Dockerfile
     environment:
       <<: *spring-env
+      # Valeur par défaut complète : une variable vide donnerait une liste d'origines vide (CORS fermé)
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:4200,http://localhost:8100,http://localhost,https://localhost,capacitor://localhost}
     # Pas de port publié : on passe toujours par Nginx (8080), qui répartit entre les répliques.
     # Réseau edge : joindre les services d'équipe lancés sur l'hôte (enregistrés comme host.docker.internal).
     networks: [backend, edge]
