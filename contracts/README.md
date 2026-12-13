@@ -1,13 +1,14 @@
 # Contrats d'API CARTATI (source de vérité unique)
 
-Les contrats OpenAPI 3 des trois équipes vivent ici, et seulement ici :
+Les contrats OpenAPI 3 des trois équipes et du socle vivent ici, et seulement ici :
 
 | Fichier | Propriétaire | Appelé par | Préfixe |
 |---|---|---|---|
-| `acquirer.yaml` | Équipe A | front (boutique, terminal, espace commerçant) | `/api/acquirer` |
-| `switch.yaml` | Équipe B | Équipe A et C (JWT de service), console du switch | `/api/switch` |
+| `user.yaml` | Socle | tous les fronts (connexion, mot de passe), back-office, services (jeton de service) | `/api/auth`, `/api/users` |
+| `acquirer.yaml` | Équipe A | front (boutique via sessions de paiement, terminal, espace commerçant) | `/api/acquirer` |
+| `switch.yaml` | Équipe B | Équipe A et C (JWT de service), console du switch (journal, pannes, circuits) | `/api/switch` |
 | `token.yaml` | Équipe B | Équipe C (provisioning), app porteur, switch (détokenisation) | `/api/token` |
-| `issuer.yaml` | Équipe C | Équipe B (JWT de service), app porteur (boîte SMS), back-office (écarts) | `/api/issuer` |
+| `issuer.yaml` | Équipe C | Équipe B (JWT de service), app porteur (comptes, cartes, opérations, portefeuille, boîte SMS), back-office (porteurs, émission, écarts) | `/api/issuer` |
 | `events.yaml` | Équipes B et C | B, C, A (Kafka) | topics `payment.reversal`, `payment.status`, `clearing.file.ready` |
 
 Parcours d'une autorisation : front → `POST /api/acquirer/payments` → `POST /api/switch/authorizations`
@@ -35,8 +36,9 @@ Parcours d'une autorisation : front → `POST /api/acquirer/payments` → `POST 
 
 ## Types communs
 Le bloc `# ---- Types communs` (Amount, Currency, TransactionId, TransactionStatus, RefusalCode,
-PendingReason, Channel, MaskedPan, Pan, CardData, Problem) est **identique** dans les 5 fichiers, pour que
-chaque contrat reste autonome (génération de clients, validation). Le modifier dans les 5, même commit :
+PendingReason, Channel, MaskedPan, Pan, CardData, Problem) est **identique** dans les 5 contrats de paiement, pour que
+chaque contrat reste autonome (génération de clients, validation). Le modifier dans les 5, même commit
+(`user.yaml` ne porte pas de paiement : il n'a que `Problem`, hors de ce contrôle) :
 ```bash
 contracts/check-common.sh          # échoue si un contrat diverge
 ```
@@ -51,11 +53,19 @@ contracts/check-common.sh
 - Contrats définis ensemble au Sprint 0, validés par l'encadrant avant toute ligne de code.
 - Toute modification = Pull Request sur ce dépôt, approuvée par les équipes concernées ; `info.version`
   suit le semver (ajout compatible → mineure, changement cassant → majeure, refusé par `openapi-diff` en CI).
-- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.5.0**).
+- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.6.0**).
 - Les équipes épinglent ce tag : `scripts/fetch-contracts.sh` (dépôts A, B, C) copie les specs du tag dans
   `target/contracts/` (non versionné), d'où partent les tests de contrat et la génération des clients du front.
 
 ## Historique
+- **contracts-v1.6.0** (L17B) : contrats complets pour le front (clients générés, aucun appel écrit à la main).
+  Nouveau `user.yaml` 1.0.0 (connexion, refresh, déconnexion, changement de mot de passe, jeton de service,
+  utilisateurs, JWKS). Émetteur 1.5.0 : API porteur déjà implémentée et désormais décrite (porteurs, comptes,
+  ledger, dépôts, KYC, cartes classiques, prépayées et virtuelles, recharges, clôture, opposition, plafonds),
+  plus `GET /accounts/{id}/operations`, `POST /cards/{id}/wallet`, `POST /cards/{id}/reveal`. Acquéreur 1.4.0 :
+  sessions de paiement de la boutique (`/checkout/sessions`, clé publiable `X-Merchant-Key`, jeton
+  `X-Checkout-Token`), filtres de montant de la liste, `statusHistory`, `Merchant.publishableKey`, canal WALLET.
+  Switch 1.5.0 : filtres `transactionId` et `merchantId` du journal, `GET /admin/circuits`. Ajouts seulement.
 - **contracts-v1.5.0** (L15) : token-service (`token.yaml` 1.1.0). `ProvisioningRequest.userId` facultatif
   (claim `sub` du porteur, qui liste et utilise ainsi ses tokens) ; appelants précisés (provisioning par
   `issuer-service`, détokenisation par `switch-service` seulement, absente de la gateway) ; suppression
