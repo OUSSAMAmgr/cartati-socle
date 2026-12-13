@@ -99,6 +99,8 @@ COMPOSE_PROFILES=equipe-c docker compose up -d --build       # ou dans .env
   CI, voir le README du dépôt). Images construites localement : `DEPLOY_PULL=0 scripts/deploy.sh equipe-c latest`.
 - `e2e/run-all.sh` : scénarios HTTP de bout en bout (jalon 1 : paiement accepté, chaque refus, OTP, doublon,
   panne de l'émetteur) ; voir `e2e/README.md`.
+- `k6/run.sh` : test de charge des autorisations (k6 en conteneur, montée jusqu'à 300/s) puis requêtes
+  d'invariant « 0 double débit » sur les bases de A et C ; voir `k6/README.md`.
 - Démonstration des contrats : `docker compose --profile demo up -d swagger-ui` → http://localhost:8080/swagger/.
 
 ## Développement d'une équipe contre l'environnement commun
