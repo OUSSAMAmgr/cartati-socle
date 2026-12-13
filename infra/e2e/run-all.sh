@@ -7,7 +7,7 @@ set -uo pipefail
 cd "$(dirname "$0")" || exit 2
 
 # Un scénario par jalon ou lot ; les lots suivants ajoutent les leurs (L13, L14...).
-scenarios=(jalon1.sh reversal.sh fraude.sh capture.sh)
+scenarios=(jalon1.sh reversal.sh fraude.sh capture.sh reconciliation.sh)
 faults=""
 if [ "${1:-}" = "--faults" ]; then faults=1; shift; fi
 [ "$#" -gt 0 ] && scenarios=("$@")
