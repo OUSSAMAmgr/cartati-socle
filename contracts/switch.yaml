@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: CARTATI Switch API (équipe B, switch interbancaire)
-  version: 1.4.0
+  version: 1.5.0
   description: |
     Switch interbancaire : routage de chaque demande vers l'émetteur selon le BIN (6 premiers chiffres),
     journal de toutes les transactions, timeout et reversal automatique, anti-fraude, mode panne, fichier de
@@ -55,7 +55,7 @@ tags:
   - name: clearing
     description: Fichiers de compensation (un par émetteur et par journée de compensation)
   - name: admin
-    description: Mode panne (enseignant)
+    description: Mode panne (enseignant), état des circuits
 
 paths:
   /api/switch/authorizations:
@@ -206,9 +206,24 @@ paths:
       tags: [transactions]
       operationId: listTransactions
       summary: Rechercher dans le journal (console du switch)
-      description: "Liste paginée, triée par date décroissante. Rôles : ADMIN, TEACHER."
+      description: |
+        Liste paginée et filtrable, triée par date décroissante (PAN masqué). Rôles : ADMIN, TEACHER. Lien vers
+        la trace : les spans de tous les services portent le tag `transactionId`, la console ouvre donc Jaeger
+        sur `/search?service=switch-service&tags={"transactionId":"<id>"}`.
       x-timeout-ms: 2000
       parameters:
+        - name: transactionId
+          in: query
+          required: false
+          description: Recherche exacte (au plus un résultat)
+          schema:
+            type: string
+            format: uuid
+        - name: merchantId
+          in: query
+          required: false
+          schema:
+            type: string
         - name: status
           in: query
           required: false
@@ -543,6 +558,29 @@ paths:
       responses:
         '204':
           description: Toutes les pannes sont levées
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/switch/admin/circuits:
+    get:
+      tags: [admin]
+      operationId: getCircuits
+      summary: État des circuit breakers et des bulkheads par émetteur (console)
+      description: |
+        Rôles : TEACHER, ADMIN. Lecture des registres Resilience4j, une entrée par émetteur configuré : état du
+        circuit (CLOSED, OPEN, HALF_OPEN...), taux d'échec et d'appels lents sur la fenêtre glissante, appels
+        refusés circuit ouvert, places libres du bulkhead, et panne injectée s'il y en a une.
+      x-timeout-ms: 2000
+      responses:
+        '200':
+          description: État par émetteur
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CircuitState'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1101,3 +1139,44 @@ components:
         generatedAt:
           type: string
           format: date-time
+    CircuitState:
+      type: object
+      required: [issuerId, state, failureRate, slowCallRate, bufferedCalls, failedCalls, notPermittedCalls,
+        bulkheadAvailable, bulkheadMax]
+      properties:
+        issuerId:
+          type: string
+        state:
+          type: string
+          enum: [CLOSED, OPEN, HALF_OPEN, DISABLED, FORCED_OPEN, METRICS_ONLY]
+        failureRate:
+          type: number
+          format: float
+          description: Pourcentage d'échecs sur la fenêtre (-1 tant que le nombre minimal d'appels n'est pas atteint)
+        slowCallRate:
+          type: number
+          format: float
+          description: Pourcentage d'appels lents sur la fenêtre (-1 tant que le nombre minimal n'est pas atteint)
+        bufferedCalls:
+          type: integer
+          format: int32
+          minimum: 0
+        failedCalls:
+          type: integer
+          format: int32
+          minimum: 0
+        notPermittedCalls:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Appels refusés circuit ouvert (répondus `BANQUE_INDISPONIBLE` sans appeler l'émetteur)
+        bulkheadAvailable:
+          type: integer
+          format: int32
+          minimum: 0
+        bulkheadMax:
+          type: integer
+          format: int32
+          minimum: 0
+        faultMode:
+          $ref: '#/components/schemas/FaultMode'
