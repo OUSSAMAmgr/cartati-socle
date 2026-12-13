@@ -109,6 +109,19 @@ public class CartatiKafkaAutoConfiguration {
         return handler;
     }
 
+    /** Métriques de l'outbox (Prometheus) si Micrometer est présent (actuator). */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnBean(JdbcTemplate.class)
+    @ConditionalOnClass(name = "io.micrometer.core.instrument.binder.MeterBinder")
+    static class OutboxMetricsConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        public OutboxMetrics outboxMetrics(JdbcTemplate jdbc, ObjectProvider<Clock> clock) {
+            return new OutboxMetrics(jdbc, clock.getIfAvailable(Clock::systemUTC));
+        }
+    }
+
     @Configuration(proxyBeanMethods = false)
     @ConditionalOnBean(JdbcTemplate.class)
     static class OutboxConfiguration {
