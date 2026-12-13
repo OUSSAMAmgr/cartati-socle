@@ -28,7 +28,8 @@ import reactor.core.publisher.Mono;
 /**
  * Limite de débit avant le routage.
  * <ul>
- *   <li>/api/auth/** : clé = adresse IP du client (aucune identité encore), seau « auth » strict ;</li>
+ *   <li>/api/auth/** et /api/acquirer/checkout/** (boutique publique) : clé = adresse IP du client (aucune
+ *       identité JWT), seau « auth » strict ;</li>
  *   <li>le reste : clé = {@code sub} du JWT (utilisateur, commerçant ou service), seau « api ».</li>
  * </ul>
  * Dépassement : 429 ProblemDetail {@code RATE_LIMITED} + {@code Retry-After}, la requête n'atteint pas le service.
@@ -39,6 +40,7 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
 
     private static final Logger log = LoggerFactory.getLogger(RateLimitFilter.class);
     static final String AUTH_PREFIX = "/api/auth/";
+    static final String CHECKOUT_PREFIX = "/api/acquirer/checkout/";
     /** Posé par Nginx (proxy_set_header X-Real-IP $remote_addr) : écrase toute valeur envoyée par le client. */
     static final String REAL_IP = "X-Real-IP";
 
@@ -62,7 +64,8 @@ public class RateLimitFilter implements GlobalFilter, Ordered {
         if (!properties.enabled()) {
             return chain.filter(exchange);
         }
-        boolean authEndpoint = exchange.getRequest().getPath().value().startsWith(AUTH_PREFIX);
+        String path = exchange.getRequest().getPath().value();
+        boolean authEndpoint = path.startsWith(AUTH_PREFIX) || path.startsWith(CHECKOUT_PREFIX);
         RedisRateLimiter limiter = authEndpoint ? authLimiter : apiLimiter;
 
         return key(exchange, authEndpoint)

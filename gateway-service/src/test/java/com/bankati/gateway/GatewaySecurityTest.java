@@ -45,6 +45,9 @@ class GatewaySecurityTest {
         registry.add("spring.cloud.gateway.routes[1].id", () -> "users");
         registry.add("spring.cloud.gateway.routes[1].uri", () -> backend);
         registry.add("spring.cloud.gateway.routes[1].predicates[0]", () -> "Path=/api/users/**");
+        registry.add("spring.cloud.gateway.routes[2].id", () -> "acquirer");
+        registry.add("spring.cloud.gateway.routes[2].uri", () -> backend);
+        registry.add("spring.cloud.gateway.routes[2].predicates[0]", () -> "Path=/api/acquirer/**");
     }
 
     @AfterAll
@@ -182,5 +185,54 @@ class GatewaySecurityTest {
     @Test
     void health_is_public() {
         client.get().uri("/actuator/health").exchange().expectStatus().isOk();
+    }
+
+    @Test
+    void checkout_session_routes_are_public() throws InterruptedException {
+        backendAnswers200();
+        client.post().uri("/api/acquirer/checkout/sessions").header("X-Merchant-Key", "pk_test")
+                .contentType(MediaType.APPLICATION_JSON).bodyValue("{}").exchange()
+                .expectStatus().isOk();
+        assertThat(forwarded().getPath()).isEqualTo("/api/acquirer/checkout/sessions");
+
+        // Le reste de l'API acquéreur exige toujours un JWT
+        client.get().uri("/api/acquirer/payments").exchange().expectStatus().isUnauthorized();
+    }
+
+    @Test
+    void preflight_from_an_allowed_origin_is_answered_by_the_gateway_without_token() throws InterruptedException {
+        client.options().uri("/api/issuer/cardholders/me")
+                .header("Origin", "http://localhost:8100")
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "authorization,idempotency-key,content-type")
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().valueEquals("Access-Control-Allow-Origin", "http://localhost:8100")
+                .expectHeader().value("Access-Control-Allow-Headers",
+                        h -> assertThat(h.toLowerCase()).contains("authorization", "idempotency-key"));
+        assertThat(BACKEND.takeRequest(200, TimeUnit.MILLISECONDS)).as("preflight jamais transmis").isNull();
+    }
+
+    @Test
+    void preflight_from_an_unknown_origin_is_403() {
+        client.options().uri("/api/users/me")
+                .header("Origin", "https://evil.example")
+                .header("Access-Control-Request-Method", "GET")
+                .exchange()
+                .expectStatus().isForbidden()
+                .expectHeader().doesNotExist("Access-Control-Allow-Origin");
+    }
+
+    @Test
+    void cors_response_exposes_the_headers_the_front_reads() {
+        backendAnswers200();
+        client.get().uri("/api/users/me")
+                .header("Authorization", "Bearer " + TOKENS.user(UUID.randomUUID(), "CLIENT"))
+                .header("Origin", "http://localhost:4200")
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().valueEquals("Access-Control-Allow-Origin", "http://localhost:4200")
+                .expectHeader().value("Access-Control-Expose-Headers",
+                        h -> assertThat(h).contains("X-Trace-Id", "Idempotent-Replayed", "Location"));
     }
 }
