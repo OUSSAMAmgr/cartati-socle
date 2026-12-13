@@ -92,3 +92,12 @@ montant ; remboursements partiels jusqu'au total (REMBOURSEE), rejoués sans sec
 annulation d'un paiement autorisé (provision libérée) et 409 sur les transitions interdites. Critère du lot :
 6 remboursements de 30,00 MAD lancés en même temps sur 100,00 MAD capturés → exactement 3 acceptés. Relevé du
 jour en JSON (totaux, remboursé, net) et en CSV (une ligne par paiement, PAN masqué). Journaux sans PAN complet.
+
+## `reconciliation.sh` : compensation et réconciliation (lot L14)
+Trois paiements capturés (dont un remboursé en partie) via A → B → C, puis trois écarts fabriqués dans le journal
+du switch (`postgres-switch`, données de test) : une capture inconnue de C, un remboursement retiré, un montant
+capturé modifié. La console (ADMIN) produit le fichier de la journée en cours (`POST /api/switch/clearing/files`) ;
+le script vérifie le CSV (empreinte SHA-256, lignes, pas de PAN complet), attend la réconciliation de C (annonce
+Kafka `clearing.file.ready`, au plus 60 s) et vérifie le critère du lot : `MANQUANT_CHEZ_EMETTEUR`,
+`MANQUANT_DANS_FICHIER` et `MONTANT_DIFFERENT` détectés, aucun écart sur le paiement intact, fichier redemandé →
+réconciliation rejouée. Rejouable : chaque exécution ajoute son propre fichier (`sequence` + 1).
