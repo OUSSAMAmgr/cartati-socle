@@ -249,6 +249,14 @@ class OutboxKafkaIntegrationTest {
             assertThat(row.get("published_at")).isNull();
             assertThat(row.get("attempts")).isEqualTo(1);
             assertThat((String) row.get("last_error")).contains("broker absent");
+
+            // Métriques (Grafana) : l'événement bloqué se voit, avec son âge
+            io.micrometer.core.instrument.simple.SimpleMeterRegistry meters =
+                    new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+            new OutboxMetrics(jdbc, Clock.systemUTC()).bindTo(meters);
+            assertThat(meters.get("cartati.outbox.pending.events").gauge().value()).isGreaterThanOrEqualTo(1);
+            assertThat(meters.get("cartati.outbox.oldest.pending.age").gauge().value())
+                    .isGreaterThan(Duration.ofDays(365).toSeconds());
         } finally {
             jdbc.update("DELETE FROM outbox_events WHERE id = ?", event.eventId());
             relay.start();

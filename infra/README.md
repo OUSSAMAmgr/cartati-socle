@@ -81,6 +81,18 @@ COMPOSE_PROFILES=equipe-c docker compose up -d --build       # ou dans .env
 - Variables fournies : `EUREKA_URL`, `EUREKA_INSTANCE_PREFER_IP_ADDRESS`, `DB_URL`/`DB_USERNAME`/`DB_PASSWORD`,
   `SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:19092`, `SPRING_DATA_REDIS_HOST/PASSWORD`, `MANAGEMENT_OTLP_TRACING_ENDPOINT` (traces vers Jaeger).
 
+## Observabilité (lot L16)
+- **Jaeger** http://localhost:16686 : une trace par paiement (gateway → acquirer → switch → issuer, plus les
+  événements Kafka). Recherche par tag `transactionId=<uuid>` ; le `trace=<traceId>` des logs ouvre
+  `/trace/<traceId>`. Export par `MANAGEMENT_OTLP_TRACING_ENDPOINT` (`x-spring-env`), 20 000 traces en mémoire.
+- **Grafana** http://localhost:3000 (admin / `GRAFANA_ADMIN_PASSWORD`) : dashboard provisionné
+  `grafana/dashboards/cartati-overview.json` (dossier CARTATI, page d'accueil) : débit, erreurs 5xx, latence
+  p95/p99 (entrante et appels sortants), issues des autorisations, refus par code et par règle anti-fraude, EN_ATTENTE
+  par motif, état et taux d'échec des circuit breakers, bulkheads et timeouts, lag des consommateurs Kafka, outbox,
+  lettres mortes (DLT), JVM et pool JDBC. Filtre « Service » (tag `application`). Modifié dans l'interface, il n'est
+  pas sauvegardé : exporter le JSON et le remplacer dans le dépôt.
+- **Prometheus** http://localhost:9090 : services découverts par Eureka (y compris répliques après `--scale`).
+
 ## Déploiement et scénarios e2e
 - `scripts/deploy.sh <socle|equipe-a|equipe-b|equipe-c> <tag>` : écrit le tag dans `.env`, `docker compose pull`
   puis `up -d --wait`, retour arrière automatique si le service ne devient pas « healthy » (appelé en SSH par la

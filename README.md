@@ -247,6 +247,11 @@ relais au consommateur de l'autre équipe. Un `@SpringBootTest` n'exporte rien (
 tests, sauf `@AutoConfigureObservability`). Retrouver un paiement : Jaeger http://localhost:16686, recherche par
 tag `transactionId=<uuid>`, ou `trace=<traceId>` d'une ligne de log → `/trace/<traceId>`.
 
+### Métriques de l'outbox (lot L16)
+`OutboxMetrics` (auto-configuré si actuator + base) : `cartati_outbox_pending_events` (événements non publiés)
+et `cartati_outbox_oldest_pending_age_seconds` (âge du plus ancien : un âge qui grandit = relais bloqué, voir
+`last_error`) ; `cartati_outbox_publish_seconds{topic,outcome}` (observation du relais).
+
 ## Tests
 ```bash
 mvn -q verify
