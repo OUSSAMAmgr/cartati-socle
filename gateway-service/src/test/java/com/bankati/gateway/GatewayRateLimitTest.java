@@ -63,6 +63,9 @@ class GatewayRateLimitTest {
         registry.add("spring.cloud.gateway.routes[1].id", () -> "users");
         registry.add("spring.cloud.gateway.routes[1].uri", () -> backend);
         registry.add("spring.cloud.gateway.routes[1].predicates[0]", () -> "Path=/api/users/**");
+        registry.add("spring.cloud.gateway.routes[2].id", () -> "acquirer");
+        registry.add("spring.cloud.gateway.routes[2].uri", () -> backend);
+        registry.add("spring.cloud.gateway.routes[2].predicates[0]", () -> "Path=/api/acquirer/**");
     }
 
     @AfterAll
@@ -134,6 +137,21 @@ class GatewayRateLimitTest {
 
         // Une autre adresse n'est pas bloquée
         login("198.51.100.7").expectStatus().isOk();
+    }
+
+    @Test
+    void public_checkout_is_limited_per_client_ip() {
+        String ip = "192.0.2." + (int) (Math.random() * 200);
+        for (int i = 0; i < 2; i++) {
+            checkout(ip).expectStatus().isOk();
+        }
+        checkout(ip).expectStatus().isEqualTo(429).expectBody().jsonPath("$.code").isEqualTo("RATE_LIMITED");
+        checkout("198.51.100.9").expectStatus().isOk();
+    }
+
+    private WebTestClient.ResponseSpec checkout(String ip) {
+        return client.post().uri("/api/acquirer/checkout/sessions").header("X-Real-IP", ip)
+                .contentType(MediaType.APPLICATION_JSON).bodyValue("{}").exchange();
     }
 
     private WebTestClient.ResponseSpec login(String ip) {
