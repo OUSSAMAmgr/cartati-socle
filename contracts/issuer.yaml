@@ -1,13 +1,14 @@
 openapi: 3.0.3
 info:
   title: CARTATI Issuer API (équipe C, banque émettrice)
-  version: 1.3.0
+  version: 1.4.0
   description: |
     Banque du porteur : décision d'autorisation, OTP (3D Secure simplifié), reversals, captures,
-    remboursements, boîte SMS simulée.
+    remboursements, boîte SMS simulée, réconciliation des fichiers de compensation du switch.
 
     **Appelant** : le switch (équipe B) avec un JWT de service, via le réseau interne ; la boîte SMS est
-    lue par l'app porteur (rôle CLIENT) à travers la gateway.
+    lue par l'app porteur (rôle CLIENT) à travers la gateway ; les écarts de réconciliation par le
+    back-office et la console (AGENT, ADMIN).
 
     **Règles communes (toutes les specs CARTATI)**
     - Montants : entiers en **centimes** (`integer`, `int64`). `12.5` ou `"1250"` sont refusés (400).
@@ -52,6 +53,8 @@ tags:
     description: Remboursements totaux et partiels
   - name: notifications
     description: Boîte SMS simulée du porteur
+  - name: reconciliations
+    description: Rapprochement des fichiers de compensation avec les opérations de l'émetteur
 
 paths:
   /api/issuer/authorizations:
@@ -344,6 +347,121 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
 
+  /api/issuer/reconciliations:
+    get:
+      tags: [reconciliations]
+      operationId: listReconciliations
+      summary: Réconciliations effectuées (sans le détail des écarts)
+      description: |
+        Une réconciliation par fichier de compensation reçu, de la plus récente à la plus ancienne (au plus 100).
+        Rôles : AGENT, ADMIN.
+      x-timeout-ms: 2000
+      parameters:
+        - name: businessDate
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+      responses:
+        '200':
+          description: Réconciliations (vide si aucune)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Reconciliation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [reconciliations]
+      operationId: runReconciliation
+      summary: Réconcilier un fichier de compensation (déclenchement manuel)
+      description: |
+        Même traitement qu'à la réception de `clearing.file.ready` (Kafka), utile si l'événement s'est perdu :
+        téléchargement du fichier chez le switch, contrôle de l'empreinte et des totaux, puis batch de
+        rapprochement (Spring Batch) avec les opérations de l'émetteur dont la date tombe dans la période du
+        fichier :
+        - captures (clé `transactionId`, montant capturé) ;
+        - remboursements (clé `refundId`, montant).
+
+        Écarts : `MANQUANT_CHEZ_EMETTEUR` (ligne du fichier sans opération ici), `MANQUANT_DANS_FICHIER`
+        (opération ici absente du fichier), `MONTANT_DIFFERENT`. Idempotent par `fileId` : un fichier déjà
+        réconcilié renvoie sa réconciliation (200, `Idempotent-Replayed: true`) ; réconciliation du même fichier
+        déjà en cours : 409 `RECONCILIATION_EN_COURS`. Fichier inconnu du switch : 404 `FICHIER_INCONNU` ; fichier
+        d'un autre émetteur : 422 `FICHIER_INVALIDE` ; switch injoignable : 503 `SWITCH_INDISPONIBLE` (rien
+        n'est inscrit, la demande peut être refaite). Rôles : AGENT, ADMIN.
+      x-timeout-ms: 30000
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReconciliationRunRequest'
+      responses:
+        '200':
+          description: Fichier déjà réconcilié, réconciliation rejouée
+          headers:
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reconciliation'
+        '201':
+          description: Réconciliation effectuée (ou fichier inscrit `INVALID_FILE`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reconciliation'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/issuer/reconciliations/{reconciliationId}:
+    get:
+      tags: [reconciliations]
+      operationId: getReconciliation
+      summary: Réconciliation et liste de ses écarts
+      description: "Rôles : AGENT, ADMIN."
+      x-timeout-ms: 2000
+      parameters:
+        - name: reconciliationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Réconciliation avec ses écarts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reconciliation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -427,7 +545,9 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     NotFound:
-      description: Carte ou transaction inconnue (`CARTE_INCONNUE`, `TRANSACTION_INCONNUE`)
+      description: |
+        Carte, transaction, réconciliation ou fichier de compensation inconnu (`CARTE_INCONNUE`,
+        `TRANSACTION_INCONNUE`, `RECONCILIATION_INCONNUE`, `FICHIER_INCONNU`)
       content:
         application/problem+json:
           schema:
@@ -435,19 +555,21 @@ components:
     Conflict:
       description: |
         `TRANSITION_INTERDITE` (statut incompatible), `IDEMPOTENCY_CONFLICT` (même clé, corps différent),
-        `OTP_NON_ATTENDU` (pas d'OTP en attente pour cette transaction)
+        `OTP_NON_ATTENDU` (pas d'OTP en attente pour cette transaction), `RECONCILIATION_EN_COURS`
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     Unprocessable:
-      description: Règle métier violée (`MONTANT_SUPERIEUR_AUTORISE`, `REMBOURSEMENT_EXCESSIF`)
+      description: Règle métier violée (`MONTANT_SUPERIEUR_AUTORISE`, `REMBOURSEMENT_EXCESSIF`, `FICHIER_INVALIDE`)
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     Unavailable:
-      description: Base saturée ou dépendance indisponible (`SERVICE_INDISPONIBLE`) ; le switch traduit en `BANQUE_INDISPONIBLE`
+      description: |
+        Base saturée ou dépendance indisponible (`SERVICE_INDISPONIBLE`) ; le switch traduit en
+        `BANQUE_INDISPONIBLE`. Switch injoignable pendant le téléchargement d'un fichier (`SWITCH_INDISPONIBLE`)
       content:
         application/problem+json:
           schema:
@@ -778,3 +900,112 @@ components:
         totalPages:
           type: integer
           format: int32
+    ReconciliationRunRequest:
+      type: object
+      required: [fileId]
+      properties:
+        fileId:
+          type: string
+          format: uuid
+          description: Fichier de compensation du switch
+    ReconciliationStatus:
+      type: string
+      enum: [COMPLETED, INVALID_FILE]
+      description: COMPLETED (rapprochement fait, écarts éventuels) ou INVALID_FILE (empreinte ou totaux faux, rien rapproché)
+    DiscrepancyType:
+      type: string
+      enum: [MANQUANT_CHEZ_EMETTEUR, MANQUANT_DANS_FICHIER, MONTANT_DIFFERENT]
+    ClearingLineType:
+      type: string
+      enum: [CAPTURE, REFUND]
+    Discrepancy:
+      type: object
+      required: [type, lineType, transactionId]
+      properties:
+        type:
+          $ref: '#/components/schemas/DiscrepancyType'
+        lineType:
+          $ref: '#/components/schemas/ClearingLineType'
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        refundId:
+          type: string
+          format: uuid
+          description: Remboursement concerné (lineType REFUND)
+        maskedPan:
+          $ref: '#/components/schemas/MaskedPan'
+        merchantId:
+          type: string
+        fileAmount:
+          type: integer
+          format: int64
+          description: Montant du fichier (absent si MANQUANT_DANS_FICHIER)
+        issuerAmount:
+          type: integer
+          format: int64
+          description: Montant chez l'émetteur (absent si MANQUANT_CHEZ_EMETTEUR)
+    Reconciliation:
+      type: object
+      required: [reconciliationId, fileId, issuerId, businessDate, sequence, periodStart, periodEnd, status,
+                 fileLineCount, fileCaptureTotal, fileRefundTotal, issuerLineCount, issuerCaptureTotal,
+                 issuerRefundTotal, matchedCount, discrepancyCount, reconciledAt]
+      properties:
+        reconciliationId:
+          type: string
+          format: uuid
+        fileId:
+          type: string
+          format: uuid
+        issuerId:
+          type: string
+        businessDate:
+          type: string
+          format: date
+        sequence:
+          type: integer
+          format: int32
+        periodStart:
+          type: string
+          format: date-time
+        periodEnd:
+          type: string
+          format: date-time
+        status:
+          $ref: '#/components/schemas/ReconciliationStatus'
+        invalidReason:
+          type: string
+          description: Motif d'un fichier INVALID_FILE
+        fileLineCount:
+          type: integer
+          format: int32
+        fileCaptureTotal:
+          type: integer
+          format: int64
+        fileRefundTotal:
+          type: integer
+          format: int64
+        issuerLineCount:
+          type: integer
+          format: int32
+          description: Captures et remboursements de l'émetteur dans la période
+        issuerCaptureTotal:
+          type: integer
+          format: int64
+        issuerRefundTotal:
+          type: integer
+          format: int64
+        matchedCount:
+          type: integer
+          format: int32
+          description: Opérations présentes des deux côtés avec le même montant
+        discrepancyCount:
+          type: integer
+          format: int32
+        reconciledAt:
+          type: string
+          format: date-time
+        discrepancies:
+          type: array
+          description: Présent dans le détail (GET par identifiant, POST) ; absent de la liste
+          items:
+            $ref: '#/components/schemas/Discrepancy'

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: CARTATI Événements Kafka (switch B, émetteur C, acquéreur A)
-  version: 1.2.0
+  version: 1.4.0
   description: |
     Messages Kafka échangés entre les équipes. Kafka n'a pas d'API HTTP : chaque topic est décrit ici par une
     **pseudo-opération** `POST /events/<topic>` dont le corps est la **valeur** du message (JSON UTF-8). Ce format
@@ -10,8 +10,10 @@ info:
 
     **Règles communes aux messages**
     - **Clé** du message = `transactionId` : tous les événements d'une transaction vont dans la même partition,
-      donc sont lus dans l'ordre de publication.
-    - **En-têtes** : `eventId`, `eventType`, `X-Transaction-Id` (repris dans le MDC du consommateur).
+      donc sont lus dans l'ordre de publication. Exception : `clearing.file.ready` (un fichier regroupe des
+      milliers de transactions) a pour clé le `fileId`.
+    - **En-têtes** : `eventId`, `eventType`, `X-Transaction-Id` (repris dans le MDC du consommateur ; porte le
+      `fileId` pour `clearing.file.ready`).
     - Publication par **transactional outbox** (ligne `outbox_events` écrite dans la transaction métier, relayée
       ensuite) ; producteur `acks=all` et idempotent. Livraison **au moins une fois** : un même `eventId` peut
       arriver plusieurs fois, le consommateur l'ignore (`processed_events`).
@@ -25,6 +27,7 @@ info:
     | `payment.reversal` | switch (B) | émetteur (C) | `PaymentReversalRequested` |
     | `payment.status` | switch (B), `source: SWITCH` | acquéreur (A) | `PaymentStatusChanged` |
     | `payment.status` | émetteur (C), `source: ISSUER` | switch (B) | `PaymentStatusChanged` |
+    | `clearing.file.ready` | switch (B) | émetteur (C) | `ClearingFileReady` |
 
     **Parcours d'un timeout** : B n'a pas de réponse de C en 5 s → journal EN_ATTENTE `ISSUER_TIMEOUT` +
     `PaymentReversalRequested` (même transaction) → C libère la provision (ou pose une pierre tombale si
@@ -32,6 +35,12 @@ info:
     `reversalResult`) → B passe son journal à ANNULEE (`reversalStatus: ACKNOWLEDGED`) et publie
     `PaymentStatusChanged` (`source: SWITCH`) → A passe le paiement à ANNULEE. Sans accusé de C, B republie le
     reversal (nouvel `eventId`, `attempt` + 1).
+
+    **Parcours du soir** : B produit un fichier de compensation par émetteur (batch de 23h00 UTC ou console) →
+    `ClearingFileReady` (totaux de contrôle, empreinte) → C ne garde que ses fichiers (`issuerId`), télécharge le
+    contenu (`GET /api/switch/clearing/files/{fileId}/content`, JWT de service), vérifie empreinte et totaux, puis
+    le réconcilie avec ses propres captures et remboursements de la période (écarts exposés par
+    `GET /api/issuer/reconciliations`).
   contact:
     name: Cellule DevOps (contrats)
 servers:
@@ -42,6 +51,8 @@ tags:
     description: Topic payment.reversal (switch → émetteur)
   - name: status
     description: Topic payment.status (switch → acquéreur, émetteur → switch)
+  - name: clearing
+    description: Topic clearing.file.ready (switch → émetteur)
 paths:
   /events/payment.reversal:
     post:
@@ -91,6 +102,29 @@ paths:
           description: Message accepté par le broker (acks=all)
         '400':
           description: Message hors contrat, envoyé dans payment.status.DLT
+  /events/clearing.file.ready:
+    post:
+      tags: [clearing]
+      operationId: publishClearingFileReady
+      security: []
+      summary: Fichier de compensation prêt
+      description: |
+        Publié par le switch dans la transaction qui marque le fichier prêt (outbox). Clé = `fileId`. L'émetteur
+        ne traite que ses fichiers (`issuerId`) et une seule fois par `fileId` (réconciliation unique par
+        fichier) ; un fichier dont l'empreinte ou les totaux ne correspondent pas à l'annonce est inscrit
+        `INVALID_FILE`, sans écart calculé. Une nouvelle `sequence` de la même journée remplace la précédente.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClearingFileReady'
+      responses:
+        '202':
+          description: Message accepté par le broker (acks=all)
+        '400':
+          description: Message hors contrat, envoyé dans clearing.file.ready.DLT
+
 components:
   schemas:
     # ---- Types communs à toutes les specs CARTATI (garder identiques) ----
@@ -291,6 +325,69 @@ components:
           $ref: '#/components/schemas/Amount'
         currency:
           $ref: '#/components/schemas/Currency'
+        occurredAt:
+          type: string
+          format: date-time
+    ClearingFileReady:
+      type: object
+      additionalProperties: false
+      required: [eventId, eventType, fileId, issuerId, businessDate, sequence, periodStart, periodEnd, lineCount,
+                 captureTotal, refundTotal, netAmount, checksum, contentPath, generatedAt, occurredAt]
+      properties:
+        eventId:
+          $ref: '#/components/schemas/EventId'
+        eventType:
+          type: string
+          enum: [ClearingFileReady]
+        fileId:
+          type: string
+          format: uuid
+        issuerId:
+          type: string
+          maxLength: 32
+          example: BANK_C
+        businessDate:
+          type: string
+          format: date
+        sequence:
+          type: integer
+          format: int32
+          minimum: 1
+        periodStart:
+          type: string
+          format: date-time
+          description: Début de la période couverte (inclus)
+        periodEnd:
+          type: string
+          format: date-time
+          description: Fin de la période couverte (exclue)
+        lineCount:
+          type: integer
+          format: int32
+          minimum: 0
+        captureTotal:
+          type: integer
+          format: int64
+          minimum: 0
+        refundTotal:
+          type: integer
+          format: int64
+          minimum: 0
+        netAmount:
+          type: integer
+          format: int64
+          description: captureTotal − refundTotal (centimes), négatif si l'émetteur est créditeur
+        checksum:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: SHA-256 (hexadécimal) du contenu CSV
+        contentPath:
+          type: string
+          example: /api/switch/clearing/files/9b1f0c2e-4d3a-4f5e-8a7b-1c2d3e4f5a6b/content
+          description: Chemin du contenu CSV sur le switch
+        generatedAt:
+          type: string
+          format: date-time
         occurredAt:
           type: string
           format: date-time
