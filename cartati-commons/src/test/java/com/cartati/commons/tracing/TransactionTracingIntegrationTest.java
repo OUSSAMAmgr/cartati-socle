@@ -115,6 +115,29 @@ class TransactionTracingIntegrationTest {
     }
 
     @Test
+    void response_carries_the_trace_id_of_the_server_span() {
+        String traceId = UUID.randomUUID().toString().replace("-", "");
+
+        org.springframework.http.ResponseEntity<Void> response = RestClient.create().get()
+                .uri("http://localhost:" + port + "/trace/opened/" + UUID.randomUUID())
+                .header("traceparent", "00-" + traceId + "-00f067aa0ba902b7-01")
+                .retrieve().toBodilessEntity();
+
+        assertThat(response.getHeaders().getFirst(TraceIdResponseFilter.HEADER)).isEqualTo(traceId);
+    }
+
+    @Test
+    void rejected_request_still_carries_a_trace_id() {
+        org.springframework.http.ResponseEntity<Void> response = RestClient.create().get()
+                .uri("http://localhost:" + port + "/protected/anything")
+                .exchange((request, res) -> org.springframework.http.ResponseEntity.status(res.getStatusCode())
+                        .headers(res.getHeaders()).build());
+
+        assertThat(response.getStatusCode().value()).isEqualTo(401);
+        assertThat(response.getHeaders().getFirst(TraceIdResponseFilter.HEADER)).matches("[0-9a-f]{32}");
+    }
+
+    @Test
     void scope_closes_the_baggage_and_restores_the_mdc() {
         UUID tx = UUID.randomUUID();
         try (TransactionContext.Scope ignored = TransactionContext.open(tx)) {

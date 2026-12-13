@@ -32,7 +32,8 @@ spring:
           uri: lb://user-service
           predicates:
             - Path=/.well-known/jwks.json
-        # Équipe A (CFL-28) : boutique, terminal et espace commerçant (JWT MERCHANT ou ADMIN ; budget Front→A 15 s)
+        # Équipe A (CFL-28) : terminal et espace commerçant (JWT MERCHANT ou ADMIN ; budget Front→A 15 s) ; boutique
+        # publique par /api/acquirer/checkout/** (CFL-79 : sans JWT, clé publiable puis jeton de session, limite par IP)
         - id: acquirer-service
           uri: lb://acquirer-service
           predicates:
@@ -60,6 +61,10 @@ cartati:
   security:
     jwt:
       jwk-set-uri: http://localhost:8081/.well-known/jwks.json
+
+  # CORS (CorsProperties) : développement (ng serve, ionic serve) et app Android Capacitor
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:4200,http://localhost:8100,http://localhost,https://localhost,capacitor://localhost}
 
   # Limites de débit (RateLimitFilter) : seaux à jetons dans Redis, partagés par les répliques
   rate-limit:
