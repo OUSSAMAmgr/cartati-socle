@@ -11,7 +11,8 @@ import io.micrometer.tracing.Tracer;
 
 /**
  * Relie le {@code transactionId} au traçage distribué : à l'ouverture d'un
- * {@link com.cartati.commons.web.TransactionContext}, le span courant reçoit le tag {@code transactionId} et
+ * {@link com.cartati.commons.web.TransactionContext}, le span courant ET le span HTTP serveur de la requête
+ * reçoivent le tag {@code transactionId}, et
  * l'id est placé en <em>baggage</em> W3C ({@code baggage: transactionId=...}), donc transmis à chaque appel
  * sortant (RestClient, Kafka) et retrouvé dans Jaeger sur A→B→C (recherche par tag).
  * <p>
@@ -22,6 +23,10 @@ public final class TransactionTracing {
 
     /** Nom du tag de span et de l'entrée de baggage (identique au champ du MDC). */
     public static final String KEY = "transactionId";
+
+    /** Application servlet : on peut aussi taguer le span HTTP serveur (absent dans la gateway réactive). */
+    private static final boolean SERVLET = org.springframework.util.ClassUtils.isPresent(
+            "jakarta.servlet.http.HttpServletRequest", TransactionTracing.class.getClassLoader());
 
     private static volatile Tracer tracer;
 
@@ -52,6 +57,9 @@ public final class TransactionTracing {
             Span span = current.currentSpan();
             if (span != null) {
                 span.tag(KEY, value);
+            }
+            if (SERVLET) {
+                ServerObservationTagger.tag(KEY, value);
             }
             BaggageInScope baggage = current.createBaggageInScope(KEY, value);
             return baggage::close;

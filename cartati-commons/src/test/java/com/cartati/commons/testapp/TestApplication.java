@@ -112,6 +112,14 @@ public class TestApplication {
             return client.get().uri(target).retrieve().body(Map.class);
         }
 
+        /** Comme un contrôleur d'équipe : transactionId connu seulement dans le contrôleur (pas d'en-tête). */
+        @GetMapping("/trace/opened/{transactionId}")
+        String opened(@PathVariable UUID transactionId) {
+            try (TransactionContext.Scope ignored = TransactionContext.open(transactionId)) {
+                return "ok";
+            }
+        }
+
         @GetMapping("/trace/echo")
         Map<String, String> echo(@RequestHeader HttpHeaders headers) {
             Map<String, String> received = new java.util.HashMap<>();
