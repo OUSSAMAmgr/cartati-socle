@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: CARTATI Issuer API (équipe C, banque émettrice)
-  version: 1.4.0
+  version: 1.5.0
   description: |
     Banque du porteur : décision d'autorisation, OTP (3D Secure simplifié), reversals, captures,
     remboursements, boîte SMS simulée, réconciliation des fichiers de compensation du switch.
@@ -9,6 +9,12 @@ info:
     **Appelant** : le switch (équipe B) avec un JWT de service, via le réseau interne ; la boîte SMS est
     lue par l'app porteur (rôle CLIENT) à travers la gateway ; les écarts de réconciliation par le
     back-office et la console (AGENT, ADMIN).
+
+    **API porteur** (tags `cardholders`, `accounts`, `cards`, ajoutés en 1.5.0) : back-office (ADMIN, AGENT) pour
+    l'enrôlement, l'émission et les dépôts ; app porteur (CLIENT) pour ses comptes, cartes, opérations,
+    opposition, plafonds, cartes virtuelles, prépayée, portefeuille. Un CLIENT n'accède qu'à ses propres
+    ressources (403 `FORBIDDEN_OPERATION` sinon). Seules les réponses d'émission (`IssuedCardResponse`) et
+    `reveal` contiennent le PAN complet, avec `Cache-Control: no-store`.
 
     **Règles communes (toutes les specs CARTATI)**
     - Montants : entiers en **centimes** (`integer`, `int64`). `12.5` ou `"1250"` sont refusés (400).
@@ -55,6 +61,12 @@ tags:
     description: Boîte SMS simulée du porteur
   - name: reconciliations
     description: Rapprochement des fichiers de compensation avec les opérations de l'émetteur
+  - name: cardholders
+    description: Porteurs (enrôlement par le back-office, profil du porteur connecté)
+  - name: accounts
+    description: Comptes courants et prépayés, ledger, dépôts, KYC, opérations du porteur
+  - name: cards
+    description: Cartes classiques, prépayées et virtuelles ; opposition, plafonds, portefeuille, PAN complet
 
 paths:
   /api/issuer/authorizations:
@@ -462,6 +474,755 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /api/issuer/cards/{id}/limits:
+    put:
+      tags:
+        - cards
+      summary: Modifier les plafonds jour/mois (centimes), dans les maximums de la banque
+      operationId: changeLimits
+      description: 'Rôles : ADMIN, AGENT, CLIENT (seulement ses propres comptes et cartes, sinon 403).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant (UUID)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CardLimitsRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/issuer/accounts/{id}/kyc:
+    put:
+      tags:
+        - accounts
+      summary: >-
+        Niveau KYC d'un compte prépayé (fixe le plafond de solde) ; 422 PLAFOND_KYC_DEPASSE si le solde dépasse déjà le
+        nouveau plafond
+      operationId: changeKyc
+      description: 'Rôles : ADMIN, AGENT.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant (UUID)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KycRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/issuer/cards:
+    post:
+      tags:
+        - cards
+      summary: 'Émettre une carte classique : seule réponse contenant le PAN complet et le CVV (no-store)'
+      operationId: issue
+      description: >-
+        Rôles : ADMIN, AGENT. Réponse `Cache-Control: no-store` : seule réponse contenant le PAN complet et le CVV, à
+        afficher une fois et à ne jamais stocker.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssueCardRequest'
+      responses:
+        '201':
+          description: Créé
+          headers:
+            Location:
+              description: URL de la ressource
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuedCardResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/issuer/cards/{id}/unblock:
+    post:
+      tags:
+        - cards
+      summary: Lever un blocage temporaire (409 OPPOSITION_DEFINITIVE après perte ou vol)
+      operationId: unblock
+      description: 'Rôles : ADMIN, AGENT, CLIENT (seulement ses propres comptes et cartes, sinon 403).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant (UUID)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/issuer/cards/{id}/topups:
+    post:
+      tags:
+        - cards
+      summary: >-
+        Recharger une prépayée (espèces au guichet ou depuis un compte courant), idempotent sur topupId (201, puis 200 +
+        Idempotent-Replayed) ; 422 PLAFOND_KYC_DEPASSE
+      operationId: topUp
+      description: 'Rôles : ADMIN, AGENT, CLIENT (seulement ses propres comptes et cartes, sinon 403).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant (UUID)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TopupRequest'
+      responses:
+        '200':
+          description: 'Rejeu : réponse stockée de la même opération'
+          headers:
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopupResponse'
+        '201':
+          description: Créé
+          headers:
+            Location:
+              description: URL de la ressource
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopupResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/issuer/cards/{id}/close:
+    post:
+      tags:
+        - cards
+      summary: >-
+        Clôturer une prépayée (solde remboursé sur un compte courant) ou révoquer une virtuelle ; idempotent ; 409
+        PROVISIONS_EN_COURS
+      operationId: closeCard
+      description: 'Rôles : ADMIN, AGENT, CLIENT (seulement ses propres comptes et cartes, sinon 403).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant (UUID)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CloseCardRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardClosureResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/issuer/cards/{id}/block:
+    post:
+      tags:
+        - cards
+      summary: Bloquer (TEMPORARY) ou mettre en opposition (LOST, STOLEN) ; idempotent
+      operationId: block
+      description: 'Rôles : ADMIN, AGENT, CLIENT (seulement ses propres comptes et cartes, sinon 403).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant (UUID)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BlockCardRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/issuer/cards/virtual:
+    post:
+      tags:
+        - cards
+      summary: >-
+        Créer une carte virtuelle temporaire (usage unique ou durée, montant maximum, commerçant unique facultatif) sur un
+        compte courant : PAN et CVV une seule fois
+      operationId: issueVirtual
+      description: >-
+        Rôles : ADMIN, AGENT, CLIENT (seulement ses propres comptes et cartes, sinon 403). Réponse `Cache-Control:
+        no-store` : seule réponse contenant le PAN complet et le CVV, à afficher une fois et à ne jamais stocker.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssueVirtualCardRequest'
+      responses:
+        '201':
+          description: Créé
+          headers:
+            Location:
+              description: URL de la ressource
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuedCardResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/issuer/cards/prepaid:
+    post:
+      tags:
+        - cards
+      summary: 'Émettre une prépayée (compte PREPAID vide, plafond selon le KYC) : PAN et CVV une seule fois'
+      operationId: issuePrepaid
+      description: >-
+        Rôles : ADMIN, AGENT. Réponse `Cache-Control: no-store` : seule réponse contenant le PAN complet et le CVV, à
+        afficher une fois et à ne jamais stocker.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IssuePrepaidCardRequest'
+      responses:
+        '201':
+          description: Créé
+          headers:
+            Location:
+              description: URL de la ressource
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuedCardResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/issuer/cardholders:
+    post:
+      tags:
+        - cardholders
+      summary: Ouvrir la relation bancaire d'un utilisateur (porteur + compte courant vide)
+      operationId: create
+      description: 'Rôles : ADMIN, AGENT.'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCardholderRequest'
+      responses:
+        '201':
+          description: Créé
+          headers:
+            Location:
+              description: URL de la ressource
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardholderResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/issuer/accounts/{id}/deposits:
+    post:
+      tags:
+        - accounts
+      summary: Versement au guichet, idempotent sur depositId (201, puis 200 + Idempotent-Replayed)
+      operationId: deposit
+      description: 'Rôles : ADMIN, AGENT.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant (UUID)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DepositRequest'
+      responses:
+        '200':
+          description: 'Rejeu : réponse stockée de la même opération'
+          headers:
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DepositResponse'
+        '201':
+          description: Créé
+          headers:
+            Location:
+              description: URL de la ressource
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DepositResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+  /api/issuer/cards/{id}:
+    get:
+      tags:
+        - cards
+      summary: Consulter une carte (PAN masqué)
+      operationId: findById
+      description: 'Rôles : ADMIN, AGENT, CLIENT (seulement ses propres comptes et cartes, sinon 403).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant (UUID)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/issuer/cardholders/{id}:
+    get:
+      tags:
+        - cardholders
+      summary: Consulter un porteur et ses comptes
+      operationId: findById_1
+      description: 'Rôles : ADMIN, AGENT.'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant (UUID)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardholderResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/issuer/cardholders/me:
+    get:
+      tags:
+        - cardholders
+      summary: Le porteur connecté et ses comptes
+      operationId: me
+      description: 'Rôles : CLIENT.'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardholderResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/issuer/accounts/{id}:
+    get:
+      tags:
+        - accounts
+      summary: 'Soldes d''un compte (en centimes) : le client ne voit que les siens'
+      operationId: findById_3
+      description: 'Rôles : ADMIN, AGENT, CLIENT (seulement ses propres comptes et cartes, sinon 403).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant (UUID)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/issuer/accounts/{id}/ledger:
+    get:
+      tags:
+        - accounts
+      summary: Mouvements du compte, du plus récent au plus ancien
+      operationId: ledger
+      description: 'Rôles : ADMIN, AGENT, CLIENT (seulement ses propres comptes et cartes, sinon 403).'
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant (UUID)
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/issuer/accounts/{accountId}/cards:
+    get:
+      tags:
+        - cards
+      summary: Cartes d'un compte (PAN masqués)
+      operationId: findByAccount
+      description: 'Rôles : ADMIN, AGENT, CLIENT (seulement ses propres comptes et cartes, sinon 403).'
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant (UUID)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CardResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/issuer/accounts/{id}/operations:
+    get:
+      tags:
+        - accounts
+      summary: Opérations de paiement du compte (autorisations, captures, remboursements), de la plus récente à la plus ancienne
+      operationId: listOperations
+      description: |
+        Rôles : ADMIN, AGENT, CLIENT (seulement ses propres comptes, sinon 403). Une ligne par `transactionId` :
+        commerçant, statut courant, code de refus, montants autorisé, capturé et remboursé. Écran « Opérations »
+        de l'app porteur (le ledger, lui, liste les mouvements comptables).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant du compte (UUID)
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/issuer/cards/{id}/wallet:
+    post:
+      tags:
+        - cards
+      summary: Ajouter la carte au portefeuille mobile (provisioning d'un token par le token-service)
+      operationId: addToWallet
+      description: |
+        Rôle : CLIENT propriétaire d'une carte ACTIVE. L'émetteur déchiffre le PAN et appelle
+        `POST /api/token/tokens` (token-service) avec son JWT de service : le PAN ne quitte l'émetteur que vers le
+        token-service et n'arrive jamais sur le téléphone. Idempotent par (carte, appareil) : un second appel
+        renvoie le token existant (200, `Idempotent-Replayed: true`).
+      x-timeout-ms: 3000
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant de la carte (UUID)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WalletProvisioningRequest'
+      responses:
+        '201':
+          description: Token créé
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletToken'
+        '200':
+          description: 'Rejeu : token déjà provisionné pour cette carte et cet appareil'
+          headers:
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletToken'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+  /api/issuer/cards/{id}/reveal:
+    post:
+      tags:
+        - cards
+      summary: Afficher le PAN complet de sa carte après ré-authentification
+      operationId: revealPan
+      description: |
+        Rôle : CLIENT propriétaire. Accepté seulement si le JWT a été émis il y a moins de 120 s (claim `iat`) :
+        l'app redemande le mot de passe (`POST /api/auth/login`) juste avant. Sinon 403
+        `REAUTHENTIFICATION_REQUISE`. Réponse `Cache-Control: no-store` ; le CVV n'est jamais renvoyé (non stocké)
+        et le PAN n'est jamais journalisé.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Identifiant de la carte (UUID)
+      responses:
+        '200':
+          description: PAN complet (à afficher brièvement, jamais stocké)
+          headers:
+            Cache-Control:
+              description: Toujours `no-store`
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RevealedCard'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -539,7 +1300,9 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     Forbidden:
-      description: Rôle insuffisant (`FORBIDDEN_OPERATION`)
+      description: |
+        Rôle insuffisant ou ressource d'un autre porteur (`FORBIDDEN_OPERATION`) ; JWT trop ancien pour afficher le
+        PAN (`REAUTHENTIFICATION_REQUISE`)
       content:
         application/problem+json:
           schema:
@@ -547,7 +1310,8 @@ components:
     NotFound:
       description: |
         Carte, transaction, réconciliation ou fichier de compensation inconnu (`CARTE_INCONNUE`,
-        `TRANSACTION_INCONNUE`, `RECONCILIATION_INCONNUE`, `FICHIER_INCONNU`)
+        `TRANSACTION_INCONNUE`, `RECONCILIATION_INCONNUE`, `FICHIER_INCONNU`), porteur ou compte inconnu
+        (`PORTEUR_INCONNU`, `COMPTE_INCONNU`)
       content:
         application/problem+json:
           schema:
@@ -555,13 +1319,18 @@ components:
     Conflict:
       description: |
         `TRANSITION_INTERDITE` (statut incompatible), `IDEMPOTENCY_CONFLICT` (même clé, corps différent),
-        `OTP_NON_ATTENDU` (pas d'OTP en attente pour cette transaction), `RECONCILIATION_EN_COURS`
+        `OTP_NON_ATTENDU` (pas d'OTP en attente pour cette transaction), `RECONCILIATION_EN_COURS`,
+        `PORTEUR_EXISTANT`, `CARTE_CLOSE`, `CARTE_INACTIVE`, `OPPOSITION_DEFINITIVE` (carte perdue ou volée),
+        `PROVISIONS_EN_COURS`, `OPERATION_NON_SUPPORTEE` (opération incompatible avec le type de carte),
+        `MODIFICATION_CONCURRENTE`
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
     Unprocessable:
-      description: Règle métier violée (`MONTANT_SUPERIEUR_AUTORISE`, `REMBOURSEMENT_EXCESSIF`, `FICHIER_INVALIDE`)
+      description: |
+        Règle métier violée (`MONTANT_SUPERIEUR_AUTORISE`, `REMBOURSEMENT_EXCESSIF`, `FICHIER_INVALIDE`,
+        `PLAFONDS_INVALIDES`, `PLAFOND_KYC_DEPASSE`, `SOLDE_INSUFFISANT`, `COMPTE_INVALIDE`, `CARTE_VIRTUELLE_INVALIDE`)
       content:
         application/problem+json:
           schema:
@@ -569,7 +1338,8 @@ components:
     Unavailable:
       description: |
         Base saturée ou dépendance indisponible (`SERVICE_INDISPONIBLE`) ; le switch traduit en
-        `BANQUE_INDISPONIBLE`. Switch injoignable pendant le téléchargement d'un fichier (`SWITCH_INDISPONIBLE`)
+        `BANQUE_INDISPONIBLE`. Switch injoignable pendant le téléchargement d'un fichier (`SWITCH_INDISPONIBLE`),
+        token-service injoignable pendant l'ajout au portefeuille (`TOKEN_SERVICE_INDISPONIBLE`)
       content:
         application/problem+json:
           schema:
@@ -1009,3 +1779,539 @@ components:
           description: Présent dans le détail (GET par identifiant, POST) ; absent de la liste
           items:
             $ref: '#/components/schemas/Discrepancy'
+    AccountResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        cardholderId:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum:
+            - CURRENT
+            - PREPAID
+        status:
+          type: string
+          enum:
+            - OPEN
+            - CLOSED
+        currency:
+          $ref: '#/components/schemas/Currency'
+        available:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        held:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        kycLevel:
+          type: string
+          enum:
+            - BASIC
+            - VERIFIED
+            - FULL
+        maxBalance:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        createdAt:
+          type: string
+          format: date-time
+    BlockCardRequest:
+      required:
+        - reason
+      type: object
+      properties:
+        reason:
+          type: string
+          enum:
+            - TEMPORARY
+            - LOST
+            - STOLEN
+    CardClosureResponse:
+      type: object
+      properties:
+        card:
+          $ref: '#/components/schemas/CardResponse'
+        refundedAmount:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        refundAccountId:
+          type: string
+          format: uuid
+    CardLimitsRequest:
+      required:
+        - dailyLimit
+        - monthlyLimit
+      type: object
+      properties:
+        dailyLimit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        monthlyLimit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+    CardResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        accountId:
+          type: string
+          format: uuid
+        cardholderId:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum:
+            - CLASSIC
+            - PREPAID
+            - VIRTUAL
+        maskedPan:
+          $ref: '#/components/schemas/MaskedPan'
+        expiryMonth:
+          type: integer
+          format: int32
+        expiryYear:
+          type: integer
+          format: int32
+        status:
+          type: string
+          enum:
+            - ACTIVE
+            - BLOCKED
+            - USED
+            - CLOSED
+        blockReason:
+          type: string
+          enum:
+            - TEMPORARY
+            - LOST
+            - STOLEN
+        blockedAt:
+          type: string
+          format: date-time
+        dailyLimit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        monthlyLimit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        createdAt:
+          type: string
+          format: date-time
+        closedAt:
+          type: string
+          format: date-time
+        virtualUsage:
+          type: string
+          enum:
+            - SINGLE_USE
+            - DURATION
+        validUntil:
+          type: string
+          format: date-time
+        maxAmount:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        allowedMerchantId:
+          type: string
+    CardholderResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        firstName:
+          type: string
+        lastName:
+          type: string
+        phoneNumber:
+          type: string
+        accounts:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountResponse'
+        createdAt:
+          type: string
+          format: date-time
+    CloseCardRequest:
+      type: object
+      properties:
+        refundAccountId:
+          type: string
+          format: uuid
+    CreateCardholderRequest:
+      required:
+        - firstName
+        - lastName
+        - userId
+      type: object
+      properties:
+        userId:
+          type: string
+          format: uuid
+        firstName:
+          maxLength: 100
+          minLength: 0
+          type: string
+        lastName:
+          maxLength: 100
+          minLength: 0
+          type: string
+        phoneNumber:
+          pattern: ^0[5-7][0-9]{8}$
+          type: string
+    DepositRequest:
+      required:
+        - amount
+        - depositId
+      type: object
+      properties:
+        depositId:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+    DepositResponse:
+      type: object
+      properties:
+        depositId:
+          type: string
+          format: uuid
+        accountId:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        depositedAt:
+          type: string
+          format: date-time
+    IssueCardRequest:
+      required:
+        - accountId
+      type: object
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        dailyLimit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        monthlyLimit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+    IssuePrepaidCardRequest:
+      required:
+        - cardholderId
+      type: object
+      properties:
+        cardholderId:
+          type: string
+          format: uuid
+        kycLevel:
+          type: string
+          enum:
+            - BASIC
+            - VERIFIED
+            - FULL
+        dailyLimit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        monthlyLimit:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+    IssueVirtualCardRequest:
+      required:
+        - fundingAccountId
+        - maxAmount
+        - usage
+      type: object
+      properties:
+        fundingAccountId:
+          type: string
+          format: uuid
+        maxAmount:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        usage:
+          type: string
+          enum:
+            - SINGLE_USE
+            - DURATION
+        validityMinutes:
+          type: integer
+          format: int32
+        merchantId:
+          maxLength: 64
+          minLength: 0
+          type: string
+    IssuedCardResponse:
+      type: object
+      properties:
+        card:
+          $ref: '#/components/schemas/CardResponse'
+        pan:
+          $ref: '#/components/schemas/Pan'
+        cvv:
+          type: string
+    KycRequest:
+      required:
+        - kycLevel
+      type: object
+      properties:
+        kycLevel:
+          type: string
+          enum:
+            - BASIC
+            - VERIFIED
+            - FULL
+    LedgerEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum:
+            - DEPOSIT
+            - HOLD
+            - RELEASE
+            - CAPTURE
+            - REFUND
+            - TOPUP
+            - TRANSFER_OUT
+            - TRANSFER_IN
+        amount:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        operationId:
+          type: string
+          format: uuid
+        transactionId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Transaction de paiement liée (absent pour un dépôt ou une recharge)
+        createdAt:
+          type: string
+          format: date-time
+    LedgerPage:
+      type: object
+      properties:
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntry'
+        page:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+    TopupRequest:
+      required:
+        - amount
+        - topupId
+      type: object
+      properties:
+        topupId:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        sourceAccountId:
+          type: string
+          format: uuid
+    TopupResponse:
+      type: object
+      properties:
+        topupId:
+          type: string
+          format: uuid
+        cardId:
+          type: string
+          format: uuid
+        accountId:
+          type: string
+          format: uuid
+        sourceAccountId:
+          type: string
+          format: uuid
+        amount:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes
+        toppedUpAt:
+          type: string
+          format: date-time
+    OperationType:
+      type: string
+      enum: [PAYMENT]
+      description: Seul type actuel ; une opération regroupe autorisation, capture et remboursements d'un paiement
+    Operation:
+      type: object
+      required: [transactionId, type, status, amount, currency, merchantId, maskedPan, channel, createdAt]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        type:
+          $ref: '#/components/schemas/OperationType'
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        refusalCode:
+          $ref: '#/components/schemas/RefusalCode'
+        pendingReason:
+          $ref: '#/components/schemas/PendingReason'
+        amount:
+          $ref: '#/components/schemas/Amount'
+        capturedAmount:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes capturés (0 tant que non capturé)
+        refundedAmount:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Centimes remboursés au porteur (cumul des remboursements partiels)
+        currency:
+          $ref: '#/components/schemas/Currency'
+        merchantId:
+          type: string
+        merchantName:
+          type: string
+          nullable: true
+        maskedPan:
+          $ref: '#/components/schemas/MaskedPan'
+        cardId:
+          type: string
+          format: uuid
+          nullable: true
+        channel:
+          $ref: '#/components/schemas/Channel'
+        createdAt:
+          type: string
+          format: date-time
+        capturedAt:
+          type: string
+          format: date-time
+          nullable: true
+    OperationPage:
+      type: object
+      required: [content, page, size, totalElements, totalPages]
+      properties:
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/Operation'
+        page:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+    WalletProvisioningRequest:
+      type: object
+      required: [deviceId]
+      properties:
+        deviceId:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Identifiant du téléphone (généré et conservé par l'app)
+    WalletToken:
+      type: object
+      required: [token, cardId, deviceId, maskedPan, status, createdAt]
+      description: Ne contient jamais le PAN complet
+      properties:
+        token:
+          type: string
+          pattern: '^[0-9]{16}$'
+        cardId:
+          type: string
+          format: uuid
+        deviceId:
+          type: string
+        maskedPan:
+          $ref: '#/components/schemas/MaskedPan'
+        status:
+          type: string
+          enum: [ACTIVE, SUSPENDED]
+        createdAt:
+          type: string
+          format: date-time
+    RevealedCard:
+      type: object
+      required: [cardId, pan, expiryMonth, expiryYear]
+      properties:
+        cardId:
+          type: string
+          format: uuid
+        pan:
+          $ref: '#/components/schemas/Pan'
+        expiryMonth:
+          type: integer
+          format: int32
+        expiryYear:
+          type: integer
+          format: int32
