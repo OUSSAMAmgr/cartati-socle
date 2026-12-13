@@ -36,6 +36,9 @@ run_id="$(grep -o 'RUN_ID=[0-9a-f]\{8\}' "$log" | head -1 | cut -d= -f2)"
 mv "$log" "$k6_dir/results/$stamp-$run_id.log"
 [ -f "$k6_dir/results/$stamp.json" ] && mv "$k6_dir/results/$stamp.json" "$k6_dir/results/$stamp-$run_id.json"
 
+grep -q 'préparation terminée' "$k6_dir/results/$stamp-$run_id.log" \
+  || { echo "préparation du test échouée : pas de contrôle du ledger" >&2; exit 2; }
+
 # Les paiements restés EN_ATTENTE (timeout) se résolvent par le reversal ou la récupération de A : on attend
 echo
 deadline=$((SECONDS + ${K6_SETTLE:-120}))
