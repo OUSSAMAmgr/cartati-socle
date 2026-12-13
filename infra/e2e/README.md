@@ -101,3 +101,13 @@ le script vérifie le CSV (empreinte SHA-256, lignes, pas de PAN complet), atten
 Kafka `clearing.file.ready`, au plus 60 s) et vérifie le critère du lot : `MANQUANT_CHEZ_EMETTEUR`,
 `MANQUANT_DANS_FICHIER` et `MONTANT_DIFFERENT` détectés, aucun écart sur le paiement intact, fichier redemandé →
 réconciliation rejouée. Rejouable : chaque exécution ajoute son propre fichier (`sequence` + 1).
+
+## `wallet.sh` : portefeuille mobile et anti-rejeu (lot L15)
+Prérequis en plus : `token-service` démarré (profil `equipe-b`, clés `TOKEN_*_KEY` dans `.env`). L'émetteur
+(jeton de service `issuer-service`) provisionne une carte émise ; le porteur (CLIENT) obtient un token puis des
+cryptogrammes ; le paiement WALLET est envoyé au switch avec le jeton de service de l'acquéreur (A n'accepte pas
+encore WALLET, terminal simulé au L20). Vérifié : provisioning réservé à l'émetteur et idempotent, aucun PAN
+complet renvoyé, paiement autorisé et débité une fois, doublon rejoué, **même QR pour un autre paiement →
+REFUSEE / FRAUDE_SUSPECTEE décidé par le switch (émetteur `TOKEN_SERVICE`), solde inchangé**, QR d'un autre
+montant ou plus ancien qu'un QR déjà payé refusé, détokenisation absente de la gateway (404), token suspendu
+→ 409 `TOKEN_INACTIF`. Rejouable (nouveaux utilisateurs et carte à chaque passage).
