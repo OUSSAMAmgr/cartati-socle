@@ -213,6 +213,10 @@ services:
       CARTATI_SERVICEAUTH_CLIENTID: token-service
       CARTATI_SERVICEAUTH_CLIENTSECRET: ${TOKEN_CLIENT_SECRET:?TOKEN_CLIENT_SECRET manquant dans .env}
       CARTATI_SERVICEAUTH_TOKENURI: http://user-service:8081/api/auth/token
+      # Token vault (L15) : clés propres au vault, distinctes de celles de l'émetteur (base64, 32 octets)
+      PAN_ENCRYPTION_KEY: ${TOKEN_PAN_ENCRYPTION_KEY:?TOKEN_PAN_ENCRYPTION_KEY manquant dans .env}
+      PAN_HMAC_KEY: ${TOKEN_PAN_HMAC_KEY:?TOKEN_PAN_HMAC_KEY manquant dans .env}
+      CRYPTOGRAM_KEY: ${TOKEN_CRYPTOGRAM_KEY:?TOKEN_CRYPTOGRAM_KEY manquant dans .env}
     depends_on: *team-deps
 
   issuer-service:

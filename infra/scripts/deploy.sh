@@ -25,8 +25,7 @@ usage() { echo "Usage : $0 <socle|equipe-a|equipe-b|equipe-c> <tag>" >&2; exit 2
 case "$component" in
   socle)    var=SOCLE_TAG;   services="discovery-service user-service gateway-service nginx" ;;
   equipe-a) var=EQUIPE_A_TAG; services="acquirer-service" ;;
-  # token-service s'ajoute ici au lot L15 (son image n'existe pas encore)
-  equipe-b) var=EQUIPE_B_TAG; services="switch-service" ;;
+  equipe-b) var=EQUIPE_B_TAG; services="switch-service token-service" ;;
   equipe-c) var=EQUIPE_C_TAG; services="issuer-service" ;;
   *) usage ;;
 esac
