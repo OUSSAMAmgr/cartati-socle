@@ -85,6 +85,20 @@ class TransactionTracingIntegrationTest {
     }
 
     @Test
+    void transaction_id_known_only_in_the_controller_tags_the_http_server_span() {
+        String tx = UUID.randomUUID().toString();
+        String traceId = UUID.randomUUID().toString().replace("-", "");
+
+        RestClient.create().get().uri("http://localhost:" + port + "/trace/opened/" + tx)
+                .header("traceparent", "00-" + traceId + "-00f067aa0ba902b7-01")
+                .retrieve().toBodilessEntity();
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(spansOf(traceId, SpanKind.SERVER)).hasSize(1));
+        assertThat(spansOf(traceId, SpanKind.SERVER).get(0).getAttributes().get(TX_TAG)).isEqualTo(tx);
+    }
+
+    @Test
     void request_without_transaction_id_is_traced_without_tag_or_baggage() {
         String base = "http://localhost:" + port;
 
