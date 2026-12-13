@@ -105,12 +105,30 @@ réconciliation rejouée. Rejouable : chaque exécution ajoute son propre fichie
 ## `wallet.sh` : portefeuille mobile et anti-rejeu (lot L15)
 Prérequis en plus : `token-service` démarré (profil `equipe-b`, clés `TOKEN_*_KEY` dans `.env`). L'émetteur
 (jeton de service `issuer-service`) provisionne une carte émise ; le porteur (CLIENT) obtient un token puis des
-cryptogrammes ; le paiement WALLET est envoyé au switch avec le jeton de service de l'acquéreur (A n'accepte pas
-encore WALLET, terminal simulé au L20). Vérifié : provisioning réservé à l'émetteur et idempotent, aucun PAN
-complet renvoyé, paiement autorisé et débité une fois, doublon rejoué, **même QR pour un autre paiement →
+cryptogrammes ; le QR est encaissé par l'acquéreur (`POST /api/acquirer/payments`, canal WALLET, depuis CFL-82),
+comme le fera le terminal du front. Vérifié : provisioning réservé à l'émetteur et idempotent, aucun PAN
+complet renvoyé, paiement autorisé et débité une fois, PAN masqué renvoyé à A par le switch, aucun cryptogramme
+dans la réponse, double scan rejoué, **même QR pour un autre paiement →
 REFUSEE / FRAUDE_SUSPECTEE décidé par le switch (émetteur `TOKEN_SERVICE`), solde inchangé**, QR d'un autre
 montant ou plus ancien qu'un QR déjà payé refusé, détokenisation absente de la gateway (404), token suspendu
 → 409 `TOKEN_INACTIF`. Rejouable (nouveaux utilisateurs et carte à chaque passage).
+
+## `front-api.sh` : l'API telle que le front la consomme (lot L17B)
+Prérequis : ceux de `wallet.sh`. Durée ~2 à 3 min (dont une attente pour vieillir le jeton du porteur au-delà de
+120 s). Vérifié, par Nginx et la gateway comme un navigateur ou l'app mobile :
+- **CORS** : preflight de l'app porteur (`http://localhost:8100`) et de la boutique (`http://localhost:4200`)
+  acceptés, origine inconnue → 403 ; `X-Trace-Id` (32 hexadécimaux) présent et exposé au navigateur.
+- **Boutique par session de paiement** : clé publiable `pk_…` du commerçant, session ouverte sans aucun JWT
+  (`no-store`), clé inconnue → 401 `CLE_MARCHAND_INVALIDE`, session illisible sans `X-Checkout-Token`, montant
+  envoyé par le client ignoré (celui de la session), double clic sur « Payer » → même paiement rejoué, OTP saisi
+  sur la page, statut final relu par la session, **un seul débit**.
+- **Espace commerçant** : liste filtrée par statut et montant minimal, historique
+  `EN_ATTENTE, EN_ATTENTE:OTP_REQUIRED, AUTORISEE`, liste fermée au porteur.
+- **Console du switch** : recherche par `transactionId`, par commerçant et statut, fermée au commerçant ;
+  circuit vers BANK_C `CLOSED`.
+- **App porteur** : opérations du compte (commerçant, statut, montant), ajout de la carte au portefeuille
+  (idempotent, sans PAN), paiement par QR via A, **PAN complet refusé avec un jeton de plus de 120 s
+  (`REAUTHENTIFICATION_REQUISE`), accepté juste après la saisie du mot de passe (`no-store`)**, refusé au back-office.
 
 ## `matrix.sh` : chaque opération sous chaque mode panne (lot L17, `run-all.sh --faults`)
 Matrice 5 pannes × 5 opérations : SLOW_BANK 1,5 s, DUPLICATE_MESSAGE, SLOW_BANK 8 s, LOST_RESPONSE, BANK_DOWN ×
