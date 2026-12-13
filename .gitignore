@@ -9,3 +9,6 @@ target/
 .classpath
 .project
 .settings/
+
+# Résultats des tests de charge (k6)
+infra/k6/results/
