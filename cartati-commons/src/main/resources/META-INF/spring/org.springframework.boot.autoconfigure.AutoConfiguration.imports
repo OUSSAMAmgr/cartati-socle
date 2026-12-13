@@ -2,3 +2,4 @@ com.cartati.commons.config.CartatiCommonsAutoConfiguration
 com.cartati.commons.security.CartatiSecurityAutoConfiguration
 com.cartati.commons.security.CartatiServiceAuthAutoConfiguration
 com.cartati.commons.kafka.CartatiKafkaAutoConfiguration
+com.cartati.commons.tracing.CartatiTracingAutoConfiguration

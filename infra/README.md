@@ -79,7 +79,7 @@ COMPOSE_PROFILES=equipe-c docker compose up -d --build       # ou dans .env
    && mvn -q -B -f /socle/cartati-commons/pom.xml install -DskipTests
   ```
 - Variables fournies : `EUREKA_URL`, `EUREKA_INSTANCE_PREFER_IP_ADDRESS`, `DB_URL`/`DB_USERNAME`/`DB_PASSWORD`,
-  `SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:19092`, `SPRING_DATA_REDIS_HOST/PASSWORD`, `OTEL_EXPORTER_OTLP_ENDPOINT`.
+  `SPRING_KAFKA_BOOTSTRAP_SERVERS=kafka:19092`, `SPRING_DATA_REDIS_HOST/PASSWORD`, `MANAGEMENT_OTLP_TRACING_ENDPOINT` (traces vers Jaeger).
 
 ## Déploiement et scénarios e2e
 - `scripts/deploy.sh <socle|equipe-a|equipe-b|equipe-c> <tag>` : écrit le tag dans `.env`, `docker compose pull`
@@ -108,6 +108,9 @@ docker compose logs nginx | grep -o 'upstream=[0-9.:]*' | sort | uniq -c   # ré
 docker exec cartati-user-service-1 kill 1                              # crash → restart (RestartCount +1)
 docker kill --signal=SIGSTOP cartati-gateway-service-1                 # figé → unhealthy → autoheal (~1 min)
 docker compose logs autoheal
+# Traçage : services qui ont envoyé des spans, puis traces d'un paiement (tag transactionId)
+curl -s localhost:16686/api/services
+curl -s 'localhost:16686/api/traces?service=acquirer-service&tags=%7B%22transactionId%22%3A%22<uuid>%22%7D'
 ```
 Au tout premier démarrage, la gateway peut répondre 503 pendant ~30 s : le temps que son cache Eureka
 voie user-service.

@@ -37,7 +37,8 @@ x-spring-env: &spring-env
   SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:19092
   SPRING_DATA_REDIS_HOST: redis
   SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD manquant dans .env}
-  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+  # Traçage (CFL-47, cartati-commons) : export OTLP/HTTP des spans vers Jaeger. Sans cette variable, rien n'est exporté.
+  MANAGEMENT_OTLP_TRACING_ENDPOINT: http://jaeger:4318/v1/traces
   # Clés publiques des JWT (gateway et services d'équipe via cartati-commons) ; user-service utilise sa propre clé
   CARTATI_SECURITY_JWT_JWKSETURI: http://user-service:8081/.well-known/jwks.json
   TZ: UTC
@@ -358,6 +359,8 @@ services:
     image: jaegertracing/all-in-one:1.62.0
     environment:
       COLLECTOR_OTLP_ENABLED: "true"
+      # Stockage en mémoire borné (sinon les traces s'accumulent jusqu'à la limite mémoire du conteneur)
+      MEMORY_MAX_TRACES: "20000"
     # 16686 : interface web · 4317/4318 : réception OTLP (gRPC/HTTP) pour les services lancés sur l'hôte
     ports: ["127.0.0.1:16686:16686", "127.0.0.1:4317:4317", "127.0.0.1:4318:4318"]
     networks: [backend, edge]

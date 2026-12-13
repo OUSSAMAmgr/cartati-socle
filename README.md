@@ -170,8 +170,9 @@ avec `com.cardflow:cartati-commons:${cartati-commons.version}` ; il n'en existe 
 | `transaction.RefusalCode` | Les 7 codes de refus communs |
 | `card.Luhn`, `card.PanMasker` | Clé de Luhn ; masquage `411111******1111`, BIN, 4 derniers chiffres |
 | `logging.PanMaskingConverter` | `%mask(...)` Logback : PAN 13-19 chiffres et champs `cvv`/`otp`/`pin`/`password` masqués |
-| `logback-spring.xml` (fourni) | Tout service qui dépend de commons masque ses logs sans config ; horodatage UTC, `tx=` et `corr=` |
-| `web.TransactionIdFilter` | `X-Transaction-Id` (UUID) → MDC `transactionId` + en-tête de réponse (auto-configuré) |
+| `logback-spring.xml` (fourni) | Tout service qui dépend de commons masque ses logs sans config (UUID et id de trace jamais masqués) ; horodatage UTC, `tx=`, `corr=` et `trace=` |
+| `web.TransactionIdFilter` | `X-Transaction-Id` (UUID, à défaut le baggage `transactionId`) → MDC `transactionId`, tag du span serveur, baggage sortant + en-tête de réponse (auto-configuré) |
+| `tracing.TransactionTracing` | Traçage (L16) : `TransactionContext.open(id)` tague le span courant `transactionId=<id>` et met l'id en baggage W3C, transmis par les `RestClient.Builder` de Spring et par Kafka |
 | `web.TransactionIdPropagationInterceptor` | À poser sur les `RestClient` : MDC → `X-Transaction-Id` sortant |
 | `error.BusinessException`, `CartatiExceptionHandler` | Base des erreurs ; ProblemDetail avec `code`, `timestamp`, `transactionId` |
 | `config.CartatiJackson` | Auto-configuré : `12.5` ou `"1250"` vers un `long` → 400, `null` ≠ 0, dates ISO 8601 UTC |
@@ -225,6 +226,26 @@ CREATE TABLE processed_events (
 Consommateur type : `@KafkaListener` → lecture du JSON (`InvalidEventException` si illisible) → service
 `@Transactional` qui appelle `processedEvents.firstDelivery(...)` puis applique l'effet métier (et publie ses
 propres événements par `OutboxWriter`), avec `TransactionContext.open(transactionId)` pour le MDC.
+
+### Traçage distribué (`com.cartati.commons.tracing`, lot L16)
+Dépendances apportées par commons : `micrometer-tracing-bridge-otel` + `opentelemetry-exporter-otlp` ;
+l'auto-configuration est celle de spring-boot-actuator (présent dans chaque service). Valeurs par défaut posées
+par `CartatiObservabilityDefaults` (priorité la plus basse, remplaçables par le service) :
+
+| Propriété | Défaut commons | Effet |
+|---|---|---|
+| `management.tracing.sampling.probability` | `1.0` | chaque paiement est tracé |
+| `management.tracing.baggage.remote-fields` | `transactionId` | id propagé en baggage (`baggage: transactionId=...`) |
+| `spring.kafka.template/listener.observation-enabled` | `true` | spans producteur/consommateur, contexte dans les en-têtes Kafka |
+| `management.metrics.distribution.percentiles-histogram.http.server.requests` (et `client`) | `true` | p95/p99 dans Grafana |
+| `management.metrics.tags.application` | `${spring.application.name}` | tag `application` sur chaque métrique |
+| `management.otlp.tracing.endpoint` (env `MANAGEMENT_OTLP_TRACING_ENDPOINT`) | – (aucun export) | Compose : `http://jaeger:4318/v1/traces` ; hôte : `http://localhost:4318/v1/traces` |
+
+Appel sortant dans un autre thread (TimeLimiter) : soumettre à `TracingExecutors.propagating(executor)`, sinon
+l'appel démarre une nouvelle trace. Le relais de l'outbox ouvre une observation `cartati.outbox.publish` (span tagué `transactionId`) : la trace va du
+relais au consommateur de l'autre équipe. Un `@SpringBootTest` n'exporte rien (Spring Boot coupe le traçage dans les
+tests, sauf `@AutoConfigureObservability`). Retrouver un paiement : Jaeger http://localhost:16686, recherche par
+tag `transactionId=<uuid>`, ou `trace=<traceId>` d'une ligne de log → `/trace/<traceId>`.
 
 ## Tests
 ```bash

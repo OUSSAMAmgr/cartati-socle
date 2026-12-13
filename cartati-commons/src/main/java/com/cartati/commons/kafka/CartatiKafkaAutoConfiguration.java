@@ -33,6 +33,8 @@ import org.springframework.util.backoff.FixedBackOff;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import io.micrometer.observation.ObservationRegistry;
+
 /**
  * Kafka pour tous les services d'équipe, actif dès que spring-kafka est sur le classpath :
  * <ul>
@@ -131,8 +133,10 @@ public class CartatiKafkaAutoConfiguration {
         @ConditionalOnProperty(name = "cartati.kafka.outbox.relay-enabled", havingValue = "true", matchIfMissing = true)
         public OutboxRelay outboxRelay(JdbcTemplate jdbc, TransactionTemplate transactions,
                                        KafkaTemplate<String, String> kafka, CartatiKafkaProperties properties,
-                                       ObjectProvider<Clock> clock) {
-            return new OutboxRelay(jdbc, transactions, kafka, properties, clock.getIfAvailable(Clock::systemUTC));
+                                       ObjectProvider<Clock> clock,
+                                       ObjectProvider<ObservationRegistry> observations) {
+            return new OutboxRelay(jdbc, transactions, kafka, properties, clock.getIfAvailable(Clock::systemUTC),
+                    observations.getIfAvailable(() -> ObservationRegistry.NOOP));
         }
     }
 }
