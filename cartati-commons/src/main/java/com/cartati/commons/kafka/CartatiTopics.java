@@ -18,6 +18,8 @@ public final class CartatiTopics {
     public static final String PAYMENT_REVERSAL = "payment.reversal";
     /** Nouveau statut d'une transaction, publié par son responsable (switch ou émetteur). */
     public static final String PAYMENT_STATUS = "payment.status";
+    /** Fichier de compensation prêt, publié par le switch pour l'émetteur (clé = fileId, lot L14). */
+    public static final String CLEARING_FILE_READY = "clearing.file.ready";
     /** Suffixe des topics de lettres mortes (messages en échec après les reprises). */
     public static final String DLT_SUFFIX = ".DLT";
 
