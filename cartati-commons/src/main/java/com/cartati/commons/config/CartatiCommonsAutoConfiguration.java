@@ -31,12 +31,16 @@ public class CartatiCommonsAutoConfiguration {
     @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
     static class ServletConfiguration {
 
-        /** Juste après le filtre de corrélation éventuel, avant tout le reste (sécurité comprise). */
+        /**
+         * Juste après le filtre de corrélation éventuel et le filtre d'observation HTTP de Spring Boot
+         * ({@code HIGHEST_PRECEDENCE + 1}, qui ouvre le span serveur : on peut ainsi le taguer), avant tout le
+         * reste (sécurité comprise).
+         */
         @Bean
         public FilterRegistrationBean<TransactionIdFilter> transactionIdFilter() {
             FilterRegistrationBean<TransactionIdFilter> registration =
                     new FilterRegistrationBean<>(new TransactionIdFilter());
-            registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 1);
+            registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 2);
             return registration;
         }
     }

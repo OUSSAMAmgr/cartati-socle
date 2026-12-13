@@ -5,6 +5,8 @@ import java.util.UUID;
 
 import org.slf4j.MDC;
 
+import com.cartati.commons.tracing.TransactionTracing;
+
 /**
  * Le {@code transactionId} de la requête en cours, porté par le MDC (donc présent dans chaque ligne de log).
  * Il est généré par l'équipe A et transmis inchangé jusqu'à l'équipe C.
@@ -24,11 +26,15 @@ public final class TransactionContext {
     /**
      * Place {@code transactionId} dans le MDC jusqu'à la fermeture du scope (try-with-resources).
      * Usage typique : consommateur Kafka, job batch, ou acquéreur qui vient de générer l'id.
+     * Le span courant reçoit aussi le tag {@code transactionId} et l'id part en baggage W3C sur les appels
+     * sortants ({@link TransactionTracing}) : on retrouve le paiement dans Jaeger.
      */
     public static Scope open(UUID transactionId) {
         String previous = MDC.get(MDC_KEY);
         MDC.put(MDC_KEY, transactionId.toString());
+        TransactionTracing.Scope tracing = TransactionTracing.open(transactionId);
         return () -> {
+            tracing.close();
             if (previous == null) {
                 MDC.remove(MDC_KEY);
             } else {
