@@ -106,7 +106,8 @@ run_mode() {
   snapshot
   fault "$body"
   card_pay MAIN 1100 POS
-  local tx="$TX" first="$HTTP_STATUS $(field status)"
+  local tx="$TX" first
+  first="$HTTP_STATUS $(field status)"
   lift
   if [ "$kind" = ok ]; then
     check "décision normale" "201 AUTORISEE" "$first"
