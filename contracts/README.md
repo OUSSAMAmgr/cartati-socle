@@ -53,11 +53,15 @@ contracts/check-common.sh
 - Contrats définis ensemble au Sprint 0, validés par l'encadrant avant toute ligne de code.
 - Toute modification = Pull Request sur ce dépôt, approuvée par les équipes concernées ; `info.version`
   suit le semver (ajout compatible → mineure, changement cassant → majeure, refusé par `openapi-diff` en CI).
-- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v1.6.0**).
+- Chaque version validée est taguée `contracts-vX.Y.Z` (actuelle : **contracts-v2.0.0**).
 - Les équipes épinglent ce tag : `scripts/fetch-contracts.sh` (dépôts A, B, C) copie les specs du tag dans
   `target/contracts/` (non versionné), d'où partent les tests de contrat et la génération des clients du front.
 
 ## Historique
+- **contracts-v2.0.0** (CFL-88) : le rôle `TEACHER` devient `RESILIENCE_TESTER` (testeur de résilience, seul
+  rôle qui injecte ou lève le mode panne du switch). `user.yaml` 2.0.0 : valeur retirée de l'enum `Role`
+  (**cassant** : un client qui envoie `TEACHER` est refusé). `switch.yaml` 1.5.1 : rôles des descriptions mis à
+  jour, aucun schéma modifié. Les comptes existants sont renommés par la migration V3 de user-service.
 - **contracts-v1.6.0** (L17B) : contrats complets pour le front (clients générés, aucun appel écrit à la main).
   Nouveau `user.yaml` 1.0.0 (connexion, refresh, déconnexion, changement de mot de passe, jeton de service,
   utilisateurs, JWKS). Émetteur 1.5.0 : API porteur déjà implémentée et désormais décrite (porteurs, comptes,

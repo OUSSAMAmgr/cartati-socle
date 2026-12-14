@@ -12,11 +12,11 @@ public final class CartatiRoles {
     public static final String AGENT = "AGENT";
     public static final String CLIENT = "CLIENT";
     public static final String MERCHANT = "MERCHANT";
-    public static final String TEACHER = "TEACHER";
+    public static final String RESILIENCE_TESTER = "RESILIENCE_TESTER";
     public static final String SERVICE = "SERVICE";
 
     /** Au moins un de ces rôles est exigé par défaut : un jeton sans rôle (mot de passe provisoire) n'ouvre rien. */
-    public static final List<String> ALL = List.of(ADMIN, AGENT, CLIENT, MERCHANT, TEACHER, SERVICE);
+    public static final List<String> ALL = List.of(ADMIN, AGENT, CLIENT, MERCHANT, RESILIENCE_TESTER, SERVICE);
 
     private CartatiRoles() {
     }

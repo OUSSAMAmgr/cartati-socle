@@ -103,28 +103,28 @@ class UserServiceTest {
     }
 
     @Test
-    void admin_can_create_a_merchant_and_a_teacher() {
+    void admin_can_create_a_merchant_and_a_resilience_tester() {
         when(passwordGenerator.generate()).thenReturn("Temp1234abcd");
         when(passwordEncoder.encode(any())).thenReturn("hashed");
 
         assertThat(userService.createUser(request("0611111112", Role.MERCHANT), admin).user().role())
                 .isEqualTo(Role.MERCHANT);
-        assertThat(userService.createUser(request("0611111113", Role.TEACHER), admin).user().role())
-                .isEqualTo(Role.TEACHER);
+        assertThat(userService.createUser(request("0611111113", Role.RESILIENCE_TESTER), admin).user().role())
+                .isEqualTo(Role.RESILIENCE_TESTER);
     }
 
     @Test
-    void agent_cannot_create_a_merchant_or_a_teacher() {
+    void agent_cannot_create_a_merchant_or_a_resilience_tester() {
         assertThatThrownBy(() -> userService.createUser(request("0633333336", Role.MERCHANT), agent))
                 .isInstanceOf(ForbiddenOperationException.class);
-        assertThatThrownBy(() -> userService.createUser(request("0633333337", Role.TEACHER), agent))
+        assertThatThrownBy(() -> userService.createUser(request("0633333337", Role.RESILIENCE_TESTER), agent))
                 .isInstanceOf(ForbiddenOperationException.class);
         verify(userRepository, never()).save(any());
     }
 
     @Test
-    void merchant_and_teacher_cannot_create_anyone() {
-        for (Role role : new Role[] {Role.MERCHANT, Role.TEACHER}) {
+    void merchant_and_resilience_tester_cannot_create_anyone() {
+        for (Role role : new Role[] {Role.MERCHANT, Role.RESILIENCE_TESTER}) {
             AuthenticatedUser caller = new AuthenticatedUser(UUID.randomUUID(), role);
             assertThatThrownBy(() -> userService.createUser(request("0633333338", Role.CLIENT), caller))
                     .isInstanceOf(ForbiddenOperationException.class);
