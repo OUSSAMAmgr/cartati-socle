@@ -60,6 +60,13 @@ public class User {
     @Column(name = "must_change_password", nullable = false)
     private boolean mustChangePassword;
 
+    /**
+     * Échecs de connexion consécutifs. Modifié UNIQUEMENT par des UPDATE atomiques
+     * (UserRepository.incrementFailedAttempts / resetFailedAttempts), jamais par lire-modifier-écrire.
+     */
+    @Column(name = "failed_login_attempts", nullable = false)
+    private int failedLoginAttempts;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -139,6 +146,10 @@ public class User {
 
     public String getPasswordHash() {
         return passwordHash;
+    }
+
+    public int getFailedLoginAttempts() {
+        return failedLoginAttempts;
     }
 
     public boolean isMustChangePassword() {

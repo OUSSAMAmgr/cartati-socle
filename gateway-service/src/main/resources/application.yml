@@ -1,9 +1,20 @@
 server:
+  # Arrêt gracieux : les requêtes en cours se terminent avant l'arrêt du conteneur
+  shutdown: graceful
   port: 8080
 
 spring:
   application:
     name: gateway-service
+  # Traçage (CFL-47) : le contexte de trace suit les opérateurs Reactor (logs avec traceId, span client vers le service)
+  reactor:
+    context-propagation: auto
+  data:
+    redis:
+      # Compose : SPRING_DATA_REDIS_HOST=redis et SPRING_DATA_REDIS_PASSWORD (x-spring-env)
+      host: localhost
+      port: 6379
+      timeout: 500ms
   cloud:
     gateway:
       routes:
@@ -15,6 +26,54 @@ spring:
           uri: lb://user-service
           predicates:
             - Path=/api/users/**
+        # Clés publiques des JWT : pour les services d'équipe lancés sur l'hôte (cartati-commons, défaut
+        # http://localhost:8080/.well-known/jwks.json)
+        - id: user-service-jwks
+          uri: lb://user-service
+          predicates:
+            - Path=/.well-known/jwks.json
+        # Équipe A (CFL-28) : terminal et espace commerçant (JWT MERCHANT ou ADMIN ; budget Front→A 15 s) ; boutique
+        # publique par /api/acquirer/checkout/** (CFL-79 : sans JWT, clé publiable puis jeton de session, limite par IP)
+        - id: acquirer-service
+          uri: lb://acquirer-service
+          predicates:
+            - Path=/api/acquirer/**
+        # Équipe B (CFL-24) : console du switch (ADMIN, RESILIENCE_TESTER : journal, mode panne). L'acquéreur appelle le
+        # switch en direct sur le réseau interne ; les rôles sont revérifiés par le service (@PreAuthorize).
+        - id: switch-service
+          uri: lb://switch-service
+          predicates:
+            - Path=/api/switch/**
+        # Équipe B (CFL-46) : portefeuille de l'app porteur (tokens, cryptogrammes). Seulement /api/token/tokens/** :
+        # la détokenisation (/api/token/detokenize, PAN complet) reste sur le réseau interne, switch → token-service.
+        - id: token-service
+          uri: lb://token-service
+          predicates:
+            - Path=/api/token/tokens/**
+        # Équipe C (CFL-24) : back-office de l'émetteur et app porteur (cartes, notifications SMS simulées)
+        - id: issuer-service
+          uri: lb://issuer-service
+          predicates:
+            - Path=/api/issuer/**
+
+# Validation des JWT (GatewaySecurityConfig). Compose : CARTATI_SECURITY_JWT_JWKSETURI=http://user-service:8081/...
+cartati:
+  security:
+    jwt:
+      jwk-set-uri: http://localhost:8081/.well-known/jwks.json
+
+  # CORS (CorsProperties) : développement (ng serve, ionic serve) et app Android Capacitor
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:4200,http://localhost:4300,http://localhost:8100,http://localhost,https://localhost,capacitor://localhost}
+
+  # Limites de débit (RateLimitFilter) : seaux à jetons dans Redis, partagés par les répliques
+  rate-limit:
+    api:
+      replenish-rate: ${RATE_LIMIT_API_REPLENISH:100}
+      burst-capacity: ${RATE_LIMIT_API_BURST:200}
+    auth:
+      replenish-rate: ${RATE_LIMIT_AUTH_REPLENISH:5}
+      burst-capacity: ${RATE_LIMIT_AUTH_BURST:20}
 
 eureka:
   client:
@@ -25,4 +84,17 @@ management:
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,info,prometheus
+  health:
+    redis:
+      # Redis en panne ne rend pas la gateway « malade » : le rate limiting laisse alors passer (fail-open)
+      enabled: false
+  endpoint:
+    health:
+      # /actuator/health/liveness et /actuator/health/readiness (sondes du HEALTHCHECK Docker)
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      # Étiquette commune à toutes les métriques (filtre des dashboards Grafana)
+      application: ${spring.application.name}

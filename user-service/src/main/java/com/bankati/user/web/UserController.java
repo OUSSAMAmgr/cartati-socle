@@ -13,7 +13,6 @@ import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -33,8 +32,8 @@ import jakarta.validation.Valid;
  * Exemple de référence pour les équipes : contrôleur mince, validation des DTO,
  * contrôle du rôle en entrée, logique métier dans le service.
  *
- * Version 0 : l'utilisateur à l'origine de la requête est identifié par l'en-tête X-User-Id
- * (voir CurrentUserProvider).
+ * L'utilisateur à l'origine de la requête est identifié par son JWT (voir CurrentUserProvider) ;
+ * le contrôle de rôle fin reste dans le contrôleur et le service (liste blanche de création).
  */
 @RestController
 @RequestMapping("/api/users")
@@ -52,9 +51,8 @@ public class UserController {
     @PostMapping
     @Operation(summary = "Créer un utilisateur (mot de passe provisoire généré par le serveur)")
     public ResponseEntity<CreatedUserResponse> create(
-            @RequestHeader(value = CurrentUserProvider.USER_ID_HEADER, required = false) UUID userId,
             @Valid @RequestBody CreateUserRequest request) {
-        AuthenticatedUser caller = currentUserProvider.resolve(userId);
+        AuthenticatedUser caller = currentUserProvider.resolve();
         caller.requireAnyRole(Role.ADMIN, Role.AGENT);
 
         CreatedUserResponse created = userService.createUser(request, caller);
@@ -66,34 +64,30 @@ public class UserController {
     @GetMapping
     @Operation(summary = "Lister les utilisateurs (paginé)")
     public Page<UserResponse> list(
-            @RequestHeader(value = CurrentUserProvider.USER_ID_HEADER, required = false) UUID userId,
             @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
-        currentUserProvider.resolve(userId).requireAnyRole(Role.ADMIN);
+        currentUserProvider.resolve().requireAnyRole(Role.ADMIN);
         return userService.findAll(pageable);
     }
 
     @GetMapping("/me")
     @Operation(summary = "Consulter son propre profil")
-    public UserResponse me(
-            @RequestHeader(value = CurrentUserProvider.USER_ID_HEADER, required = false) UUID userId) {
-        return userService.findById(currentUserProvider.resolve(userId).id());
+    public UserResponse me() {
+        return userService.findById(currentUserProvider.resolve().id());
     }
 
     @GetMapping("/{id}")
     @Operation(summary = "Consulter un utilisateur")
     public UserResponse findById(
-            @RequestHeader(value = CurrentUserProvider.USER_ID_HEADER, required = false) UUID userId,
             @PathVariable UUID id) {
-        currentUserProvider.resolve(userId).requireAnyRole(Role.ADMIN, Role.AGENT);
+        currentUserProvider.resolve().requireAnyRole(Role.ADMIN, Role.AGENT);
         return userService.findById(id);
     }
 
     @PatchMapping("/{id}/block")
     @Operation(summary = "Bloquer un utilisateur")
     public UserResponse block(
-            @RequestHeader(value = CurrentUserProvider.USER_ID_HEADER, required = false) UUID userId,
             @PathVariable UUID id) {
-        AuthenticatedUser caller = currentUserProvider.resolve(userId);
+        AuthenticatedUser caller = currentUserProvider.resolve();
         caller.requireAnyRole(Role.ADMIN);
         return userService.block(id, caller);
     }

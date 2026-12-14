@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Fourni par cartati-commons : tout service qui en dépend masque ses logs sans configuration.
+  Un service qui a besoin de plus (fichier, JSON) écrit son propre logback-spring.xml
+  et y garde : <include resource="com/cartati/commons/logging/cartati-logback.xml"/>
+-->
+<configuration>
+    <include resource="com/cartati/commons/logging/cartati-logback.xml"/>
+</configuration>

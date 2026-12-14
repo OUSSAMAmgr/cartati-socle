@@ -1,4 +1,6 @@
 server:
+  # Arrêt gracieux : les requêtes en cours se terminent avant l'arrêt du conteneur
+  shutdown: graceful
   port: 8761
 
 spring:
@@ -10,3 +12,18 @@ eureka:
     # Le serveur Eureka ne s'enregistre pas auprès de lui-même
     register-with-eureka: false
     fetch-registry: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      # /actuator/health/liveness et /actuator/health/readiness (sondes du HEALTHCHECK Docker)
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      # Étiquette commune à toutes les métriques (filtre des dashboards Grafana)
+      application: ${spring.application.name}

@@ -4,8 +4,9 @@ spring:
     username: sa
     password: ""
   jpa:
+    # Mêmes migrations Flyway qu'en production, sur H2 en mode PostgreSQL
     hibernate:
-      ddl-auto: create-drop
+      ddl-auto: validate
 
 eureka:
   client:
@@ -15,3 +16,10 @@ bankati:
   bootstrap:
     admin-phone: "0600000000"
     admin-password: Admin-Initial-2026
+
+cartati:
+  jwt:
+    service-clients:
+      acquirer-service: secret-de-test-acquereur-0123456789
+      # Trop court (< 32 caractères) : client désactivé
+      switch-service: court
