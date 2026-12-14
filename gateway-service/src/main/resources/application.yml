@@ -64,7 +64,7 @@ cartati:
 
   # CORS (CorsProperties) : développement (ng serve, ionic serve) et app Android Capacitor
   cors:
-    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:4200,http://localhost:8100,http://localhost,https://localhost,capacitor://localhost}
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:4200,http://localhost:4300,http://localhost:8100,http://localhost,https://localhost,capacitor://localhost}
 
   # Limites de débit (RateLimitFilter) : seaux à jetons dans Redis, partagés par les répliques
   rate-limit:
