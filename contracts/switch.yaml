@@ -1,13 +1,13 @@
 openapi: 3.0.3
 info:
   title: CARTATI Switch API (équipe B, switch interbancaire)
-  version: 1.5.0
+  version: 1.5.1
   description: |
     Switch interbancaire : routage de chaque demande vers l'émetteur selon le BIN (6 premiers chiffres),
     journal de toutes les transactions, timeout et reversal automatique, anti-fraude, mode panne, fichier de
     compensation du soir (un par émetteur).
 
-    **Appelants** : l'acquéreur (équipe A) avec un JWT de service ; la console du switch (ADMIN, TEACHER)
+    **Appelants** : l'acquéreur (équipe A) avec un JWT de service ; la console du switch (ADMIN, RESILIENCE_TESTER)
     à travers la gateway.
 
     **Règles communes (toutes les specs CARTATI)**
@@ -55,7 +55,7 @@ tags:
   - name: clearing
     description: Fichiers de compensation (un par émetteur et par journée de compensation)
   - name: admin
-    description: Mode panne (enseignant), état des circuits
+    description: Mode panne (testeur de résilience), état des circuits
 
 paths:
   /api/switch/authorizations:
@@ -185,7 +185,7 @@ paths:
       summary: État d'une transaction dans le journal du switch
       description: |
         Utilisé par l'acquéreur pour sortir une transaction de l'état EN_ATTENTE (interrogation périodique),
-        et par la console. Rôles : service (acquéreur), ADMIN, TEACHER.
+        et par la console. Rôles : service (acquéreur), ADMIN, RESILIENCE_TESTER.
       x-timeout-ms: 2000
       parameters:
         - $ref: '#/components/parameters/TransactionIdPath'
@@ -207,7 +207,7 @@ paths:
       operationId: listTransactions
       summary: Rechercher dans le journal (console du switch)
       description: |
-        Liste paginée et filtrable, triée par date décroissante (PAN masqué). Rôles : ADMIN, TEACHER. Lien vers
+        Liste paginée et filtrable, triée par date décroissante (PAN masqué). Rôles : ADMIN, RESILIENCE_TESTER. Lien vers
         la trace : les spans de tous les services portent le tag `transactionId`, la console ouvre donc Jaeger
         sur `/search?service=switch-service&tags={"transactionId":"<id>"}`.
       x-timeout-ms: 2000
@@ -369,7 +369,7 @@ paths:
 
         Chaque fichier prêt est annoncé sur Kafka (`clearing.file.ready`, voir events.yaml) ; l'émetteur le
         télécharge (`GET /api/switch/clearing/files/{fileId}/content`) et le réconcilie.
-        Rôles : ADMIN, TEACHER.
+        Rôles : ADMIN, RESILIENCE_TESTER.
       x-timeout-ms: 30000
       requestBody:
         required: false
@@ -408,7 +408,7 @@ paths:
       summary: Fichiers de compensation produits
       description: |
         Du plus récent au plus ancien (journée, puis séquence décroissantes), au plus 100.
-        Rôles : ADMIN, TEACHER, service (émetteur).
+        Rôles : ADMIN, RESILIENCE_TESTER, service (émetteur).
       x-timeout-ms: 2000
       parameters:
         - name: businessDate
@@ -443,7 +443,7 @@ paths:
       tags: [clearing]
       operationId: getClearingFile
       summary: Description d'un fichier de compensation (totaux de contrôle, empreinte)
-      description: "Rôles : ADMIN, TEACHER, service (émetteur)."
+      description: "Rôles : ADMIN, RESILIENCE_TESTER, service (émetteur)."
       x-timeout-ms: 2000
       parameters:
         - $ref: '#/components/parameters/FileIdPath'
@@ -477,7 +477,7 @@ paths:
         Lignes `D` triées par `occurredAt` puis identifiant ; `refundId` vide pour une capture ; montants en
         centimes ; dates ISO 8601 UTC ; PAN masqué uniquement. `T` = totaux de contrôle (nombre de lignes,
         sommes, `netAmount` = captures − remboursements, négatif si l'émetteur est créditeur).
-        Rôles : ADMIN, TEACHER, service (émetteur).
+        Rôles : ADMIN, RESILIENCE_TESTER, service (émetteur).
       x-timeout-ms: 5000
       parameters:
         - $ref: '#/components/parameters/FileIdPath'
@@ -504,7 +504,7 @@ paths:
       tags: [admin]
       operationId: getFaultModes
       summary: Pannes actives
-      description: "Rôles : TEACHER, ADMIN."
+      description: "Rôles : RESILIENCE_TESTER, ADMIN."
       parameters: []
       responses:
         '200':
@@ -524,7 +524,7 @@ paths:
       operationId: setFaultMode
       summary: Injecter une panne vers un émetteur
       description: |
-        Réservé au rôle **TEACHER** (403 pour tout autre rôle). Remplace la panne active de l'émetteur visé.
+        Réservé au rôle **RESILIENCE_TESTER** (403 pour tout autre rôle). Remplace la panne active de l'émetteur visé.
         - `SLOW_BANK` : ajoute `delayMs` avant l'appel à l'émetteur (au-delà de 5 s : timeout puis reversal) ;
         - `BANK_DOWN` : l'émetteur ne répond plus (le circuit s'ouvre, `BANQUE_INDISPONIBLE`) ;
         - `LOST_RESPONSE` : l'émetteur traite la demande mais sa réponse est perdue (EN_ATTENTE puis reversal) ;
@@ -554,7 +554,7 @@ paths:
       tags: [admin]
       operationId: clearFaultModes
       summary: Lever toutes les pannes
-      description: "Rôle : TEACHER."
+      description: "Rôle : RESILIENCE_TESTER."
       responses:
         '204':
           description: Toutes les pannes sont levées
@@ -568,7 +568,7 @@ paths:
       operationId: getCircuits
       summary: État des circuit breakers et des bulkheads par émetteur (console)
       description: |
-        Rôles : TEACHER, ADMIN. Lecture des registres Resilience4j, une entrée par émetteur configuré : état du
+        Rôles : RESILIENCE_TESTER, ADMIN. Lecture des registres Resilience4j, une entrée par émetteur configuré : état du
         circuit (CLOSED, OPEN, HALF_OPEN...), taux d'échec et d'appels lents sur la fenêtre glissante, appels
         refusés circuit ouvert, places libres du bulkhead, et panne injectée s'il y en a une.
       x-timeout-ms: 2000
@@ -670,7 +670,7 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
     Forbidden:
-      description: Rôle insuffisant (`FORBIDDEN_OPERATION`), ex. mode panne hors rôle TEACHER
+      description: Rôle insuffisant (`FORBIDDEN_OPERATION`), ex. mode panne hors rôle RESILIENCE_TESTER
       content:
         application/problem+json:
           schema:
@@ -1060,7 +1060,7 @@ components:
           format: date-time
         activatedBy:
           type: string
-          description: Identifiant de l'enseignant
+          description: Identifiant du testeur de résilience
     ClearingRunRequest:
       type: object
       properties:

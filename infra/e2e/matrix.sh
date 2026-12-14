@@ -44,14 +44,14 @@ wait_final() {
 
 # Les répliques du switch relisent les pannes chaque seconde : 2 s d'attente après chaque changement
 fault() {
-  TOKEN="$TEACHER_TOKEN" http POST "$FAULT_PATH" "$1"
+  TOKEN="$TESTER_TOKEN" http POST "$FAULT_PATH" "$1"
   expect_status 200 "mode panne $1"
   sleep 2
 }
 lift() { fault '{"issuerId":"BANK_C","mode":"NONE"}'; }
 clear_faults() {
-  [ -n "${TEACHER_TOKEN:-}" ] || return 0
-  TOKEN="$TEACHER_TOKEN" http DELETE "$FAULT_PATH" || true
+  [ -n "${TESTER_TOKEN:-}" ] || return 0
+  TOKEN="$TESTER_TOKEN" http DELETE "$FAULT_PATH" || true
 }
 trap 'clear_faults; rm -rf "$E2E_TMP"' EXIT
 
@@ -206,8 +206,8 @@ run_mode() {
 prepare_world
 issue_card MAIN 2000000 5000000
 issue_card PROBE 2000000 5000000
-create_user TEACHER
-TEACHER_TOKEN="$NEW_USER_TOKEN"
+create_user RESILIENCE_TESTER
+TESTER_TOKEN="$NEW_USER_TOKEN"
 clear_faults
 recover
 
