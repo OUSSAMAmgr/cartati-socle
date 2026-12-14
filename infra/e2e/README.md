@@ -61,7 +61,7 @@ Seuils supposés : défauts du switch (10 000,00 MAD, 20 demandes par carte et p
 | Données | aucun PAN dans les logs de A, B, C ni dans les clés Redis `cartati:switch:fraud:*` (empreinte HMAC) |
 
 ## `faults.sh` : mode panne du switch (lot L11, `run-all.sh --faults`)
-Un utilisateur TEACHER est créé ; les pannes sont toujours levées en fin de script (`trap`). Après chaque panne,
+Un utilisateur RESILIENCE_TESTER est créé ; les pannes sont toujours levées en fin de script (`trap`). Après chaque panne,
 2 s d'attente (les répliques du switch relisent les pannes chaque seconde).
 
 | Panne | Vérifié |

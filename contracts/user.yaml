@@ -1,10 +1,10 @@
 openapi: 3.0.3
 info:
   title: CARTATI User API (socle, authentification et utilisateurs)
-  version: 1.0.0
+  version: 2.0.0
   description: |
     Identité de tous les acteurs : back-office (ADMIN, AGENT), commerçants (MERCHANT), porteurs (CLIENT),
-    encadrant (TEACHER) et services (rôle SERVICE, jeton client credentials).
+    testeur de résilience (RESILIENCE_TESTER, mode panne du switch) et services (rôle SERVICE, jeton client credentials).
 
     **Jetons** : access token JWT RS256 (15 min), à envoyer en `Authorization: Bearer` ; refresh token opaque à
     usage unique (8 h). Le front garde l'access token en mémoire ; l'app mobile garde le refresh token dans le
@@ -397,7 +397,7 @@ components:
   schemas:
     Role:
       type: string
-      enum: [ADMIN, AGENT, CLIENT, MERCHANT, TEACHER]
+      enum: [ADMIN, AGENT, CLIENT, MERCHANT, RESILIENCE_TESTER]
     PhoneNumber:
       type: string
       pattern: '^0[5-7][0-9]{8}$'

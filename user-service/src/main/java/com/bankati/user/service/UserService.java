@@ -29,7 +29,7 @@ import com.bankati.user.security.AuthenticatedUser;
  *
  * Règles de création :
  * <ul>
- *   <li>un ADMIN peut créer tous les profils (ADMIN, AGENT, CLIENT, MERCHANT, TEACHER) ;</li>
+ *   <li>un ADMIN peut créer tous les profils (ADMIN, AGENT, CLIENT, MERCHANT, RESILIENCE_TESTER) ;</li>
  *   <li>un AGENT peut créer uniquement des CLIENT ;</li>
  *   <li>les autres profils ne peuvent créer personne (bloqué dans le contrôleur).</li>
  * </ul>
@@ -117,7 +117,7 @@ public class UserService {
         boolean allowed = switch (creatorRole) {
             case ADMIN -> true;
             case AGENT -> requestedRole == Role.CLIENT;
-            case CLIENT, MERCHANT, TEACHER -> false;
+            case CLIENT, MERCHANT, RESILIENCE_TESTER -> false;
         };
         if (!allowed) {
             throw new ForbiddenOperationException(creatorRole == Role.AGENT

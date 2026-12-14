@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# L11 : mode panne du switch (rôle TEACHER) sur l'environnement commun. Chaque panne simulée vers l'émetteur
+# L11 : mode panne du switch (rôle RESILIENCE_TESTER) sur l'environnement commun. Chaque panne simulée vers l'émetteur
 # produit le comportement documenté, de bout en bout (A → B → C), sans jamais de double débit :
 #   SLOW_BANK ≤ 5 s → décision normale ; SLOW_BANK > 5 s → EN_ATTENTE puis ANNULEE (reversal) ;
 #   LOST_RESPONSE → EN_ATTENTE puis ANNULEE (reversal, provision libérée) ;
@@ -36,17 +36,17 @@ wait_payment() {
   return 1
 }
 
-# fault <corps JSON> : panne appliquée par l'enseignant. Les autres répliques du switch relisent les pannes
+# fault <corps JSON> : panne appliquée par le testeur de résilience. Les autres répliques du switch relisent les pannes
 # au plus chaque seconde : on attend 2 s avant de payer.
 fault() {
-  TOKEN="$TEACHER_TOKEN" http POST "$FAULT_PATH" "$1"
+  TOKEN="$TESTER_TOKEN" http POST "$FAULT_PATH" "$1"
   expect_status 200 "mode panne $1"
   sleep 2
 }
 
 clear_faults() {
-  [ -n "${TEACHER_TOKEN:-}" ] || return 0
-  TOKEN="$TEACHER_TOKEN" http DELETE "$FAULT_PATH" || true
+  [ -n "${TESTER_TOKEN:-}" ] || return 0
+  TOKEN="$TESTER_TOKEN" http DELETE "$FAULT_PATH" || true
 }
 # Toujours lever les pannes, même si le scénario s'arrête en route
 trap 'clear_faults; rm -rf "$E2E_TMP"' EXIT
@@ -58,10 +58,10 @@ switch_logs() { compose logs --no-color --since "$since" switch-service 2> /dev/
 prepare_world
 issue_card MAIN 2000000 5000000
 issue_card DOWN 2000000 5000000
-create_user TEACHER
-TEACHER_TOKEN="$NEW_USER_TOKEN"
+create_user RESILIENCE_TESTER
+TESTER_TOKEN="$NEW_USER_TOKEN"
 
-section "Accès : seul l'enseignant (TEACHER) injecte une panne"
+section "Accès : seul le testeur de résilience (RESILIENCE_TESTER) injecte une panne"
 body='{"issuerId":"BANK_C","mode":"BANK_DOWN"}'
 TOKEN="$MERCHANT_TOKEN" http POST "$FAULT_PATH" "$body"
 check "commerçant" "403 FORBIDDEN_OPERATION" "$HTTP_STATUS $(field code)"
@@ -69,11 +69,11 @@ TOKEN="$ADMIN_TOKEN" http POST "$FAULT_PATH" "$body"
 check "administrateur (injection)" "403 FORBIDDEN_OPERATION" "$HTTP_STATUS $(field code)"
 TOKEN="$ADMIN_TOKEN" http GET "$FAULT_PATH"
 check "administrateur (lecture)" 200 "$HTTP_STATUS"
-TOKEN="$TEACHER_TOKEN" http DELETE "$FAULT_PATH"
-check "enseignant : levée de toutes les pannes" 204 "$HTTP_STATUS"
-TOKEN="$TEACHER_TOKEN" http POST "$FAULT_PATH" '{"issuerId":"BANK_C","mode":"SLOW_BANK"}'
+TOKEN="$TESTER_TOKEN" http DELETE "$FAULT_PATH"
+check "testeur de résilience : levée de toutes les pannes" 204 "$HTTP_STATUS"
+TOKEN="$TESTER_TOKEN" http POST "$FAULT_PATH" '{"issuerId":"BANK_C","mode":"SLOW_BANK"}'
 check "SLOW_BANK sans délai" "400 MODE_PANNE_INVALIDE" "$HTTP_STATUS $(field code)"
-TOKEN="$TEACHER_TOKEN" http POST "$FAULT_PATH" '{"issuerId":"BANK_Z","mode":"BANK_DOWN"}'
+TOKEN="$TESTER_TOKEN" http POST "$FAULT_PATH" '{"issuerId":"BANK_Z","mode":"BANK_DOWN"}'
 check "émetteur inconnu" "400 MODE_PANNE_INVALIDE" "$HTTP_STATUS $(field code)"
 
 card_pay MAIN 100 POS
@@ -152,7 +152,7 @@ check "aucune décision divergente" 0 "$(switch_logs | grep -c "deux décisions 
 # ================================================================================================
 section "Levée automatique (durationSeconds)"
 # Sans l'attente de fault() : la panne ne dure que 3 s
-TOKEN="$TEACHER_TOKEN" http POST "$FAULT_PATH" '{"issuerId":"BANK_C","mode":"SLOW_BANK","delayMs":100,"durationSeconds":3}'
+TOKEN="$TESTER_TOKEN" http POST "$FAULT_PATH" '{"issuerId":"BANK_C","mode":"SLOW_BANK","delayMs":100,"durationSeconds":3}'
 check "échéance annoncée" 1 "$([ -n "$(field expiresAt)" ] && echo 1 || echo 0)"
 TOKEN="$ADMIN_TOKEN" http GET "$FAULT_PATH"
 check "panne listée" "SLOW_BANK" "$(field 0.mode)"

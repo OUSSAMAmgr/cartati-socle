@@ -6,7 +6,7 @@ Socle backend commun aux trois équipes (cellule DevOps). Il est issu du socle B
 |---|---|---|
 | `discovery-service` | 8761 | Annuaire Eureka : chaque service s'y enregistre |
 | `gateway-service` | 8080 | Point d'entrée unique (Spring Cloud Gateway) : validation JWT, suppression des en-têtes d'identité forgés, routage `lb://`, identifiant de corrélation |
-| `user-service` | 8081 | Utilisateurs (ADMIN, AGENT, CLIENT, MERCHANT, TEACHER), connexion, JWT RS256 + JWKS, blocage après 5 échecs |
+| `user-service` | 8081 | Utilisateurs (ADMIN, AGENT, CLIENT, MERCHANT, RESILIENCE_TESTER), connexion, JWT RS256 + JWKS, blocage après 5 échecs |
 | `cartati-commons` | – | Bibliothèque partagée par les 3 équipes (voir ci-dessous) |
 | `contracts/` | – | Contrats OpenAPI des 4 APIs, source de vérité unique, tag `contracts-vX.Y.Z` (voir `contracts/README.md`) |
 | `infra/` | – | Environnement commun Docker Compose (Nginx + 2 gateways, une base par service, Kafka, Redis, Jaeger, Prometheus, Grafana, autoheal) : voir `infra/README.md` |
