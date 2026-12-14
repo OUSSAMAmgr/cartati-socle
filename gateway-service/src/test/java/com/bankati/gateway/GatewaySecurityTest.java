@@ -214,6 +214,16 @@ class GatewaySecurityTest {
     }
 
     @Test
+    void preflight_from_the_switch_console_is_allowed() {
+        client.options().uri("/api/switch/admin/fault-mode")
+                .header("Origin", "http://localhost:4300")
+                .header("Access-Control-Request-Method", "POST")
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().valueEquals("Access-Control-Allow-Origin", "http://localhost:4300");
+    }
+
+    @Test
     void preflight_from_an_unknown_origin_is_403() {
         client.options().uri("/api/users/me")
                 .header("Origin", "https://evil.example")
