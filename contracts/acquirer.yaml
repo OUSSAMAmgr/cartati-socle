@@ -1,0 +1,1180 @@
+openapi: 3.0.3
+info:
+  title: CARTATI Acquirer API (équipe A, commerçant et banque acquéreur)
+  version: 1.4.0
+  description: |
+    Banque du commerçant : paiements (boutique en ligne, terminal, QR du portefeuille), OTP, statut,
+    annulation, capture, remboursements, relevé journalier.
+
+    **Appelants** : le front (boutique, terminal, espace commerçant) à travers la gateway. La boutique publique
+    passe par une **session de paiement** (tag `checkout`, ajouté en 1.4.0) : clé publiable du commerçant pour
+    l'ouvrir, puis jeton de session pour payer, sans JWT commerçant dans le navigateur du client.
+
+    **Règles communes (toutes les specs CARTATI)**
+    - Montants : entiers en **centimes** (`integer`, `int64`). `12.5` ou `"1250"` sont refusés (400
+      `MALFORMED_REQUEST`). Le front saisit une chaîne et la convertit en centimes. Devise unique : MAD.
+    - `transactionId` : UUID généré **côté A** (le front le génère à l'ouverture de la page de paiement et
+      l'envoie dans le corps et dans `Idempotency-Key`). Transmis inchangé au switch puis à l'émetteur ;
+      présent dans tous les logs et toutes les traces.
+    - Idempotence : un paiement renvoyé (double clic, retry réseau) produit **un seul débit** et **la même
+      réponse** (même statut HTTP, même corps, `Idempotent-Replayed: true`). Même clé avec un corps
+      différent : 409 `IDEMPOTENCY_CONFLICT`.
+    - Dates : ISO 8601 en UTC. PAN masqué dans toutes les réponses ; jamais de PAN, CVV ni OTP dans les logs.
+    - Erreurs : `application/problem+json` (RFC 7807) avec un `code` stable (traduit en français par le front).
+    - Un refus métier n'est **pas** une erreur HTTP : `status: REFUSEE` et `refusalCode`.
+
+    **Budget de timeouts** : **Front→A 15 s** · A→B 10 s · B→C 5 s (extension `x-timeout-ms`).
+    Sans réponse du switch dans les 10 s, le paiement reste **EN_ATTENTE** (jamais AUTORISEE par défaut) :
+    réponse 202, le front affiche « en attente » et interroge `GET /api/acquirer/payments/{transactionId}`.
+
+    **Machine à états** (`TransactionStatus`) : EN_ATTENTE → AUTORISEE | REFUSEE | ANNULEE ;
+    AUTORISEE → CAPTUREE | ANNULEE ; CAPTUREE → REMBOURSEE (remboursement total ; un remboursement partiel
+    laisse CAPTUREE). REFUSEE, ANNULEE et REMBOURSEE sont finaux. Transition interdite : 409
+    `TRANSITION_INTERDITE`.
+  contact:
+    name: Équipe A
+servers:
+  - url: http://localhost:8080
+    description: gateway (front)
+  - url: http://localhost:8082
+    description: acquirer-service en direct (développement)
+security:
+  - bearerAuth: []
+tags:
+  - name: payments
+    description: Paiements par carte et par portefeuille
+  - name: refunds
+    description: Remboursements
+  - name: merchants
+    description: Commerçants
+  - name: statements
+    description: Relevés
+  - name: checkout
+    description: Sessions de paiement de la boutique publique (sans JWT)
+
+paths:
+  /api/acquirer/payments:
+    post:
+      tags: [payments]
+      operationId: createPayment
+      summary: Payer (carte ou QR du portefeuille)
+      description: |
+        Le paiement est enregistré EN_ATTENTE **avant** l'appel au switch, puis mis à jour avec la décision.
+        - `ECOMMERCE` : l'émetteur exige un OTP → 201 avec `status: EN_ATTENTE`, `pendingReason: OTP_REQUIRED` ;
+          le front affiche la saisie de l'OTP puis appelle `/otp`.
+        - Décision obtenue (AUTORISEE ou REFUSEE) → 201.
+        - Pas de réponse du switch dans les 10 s (ou le switch lui-même sans réponse de l'émetteur) → 202
+          `EN_ATTENTE` / `ISSUER_TIMEOUT`.
+        - Switch injoignable (demande certainement non transmise : connexion refusée, circuit ouvert) → 201
+          `REFUSEE` / `BANQUE_INDISPONIBLE`.
+        - PAN invalide (Luhn) → 422 `CARTE_INVALIDE` ; BIN inconnu du switch → 422 `BIN_INCONNU` : rien n'est
+          conservé, le même `transactionId` peut être réutilisé.
+        - Doublon reçu pendant le traitement du premier envoi : 202 avec l'état courant (`EN_ATTENTE`), sans
+          second appel au switch.
+
+        Canal WALLET (terminal, QR du portefeuille) : `wallet` au lieu de `card` ; le switch vérifie le
+        cryptogramme et détokenise, le PAN masqué de la réponse vient du switch.
+
+        Rôle : MERCHANT (son propre `merchantId`, sinon 403) : terminal et espace commerçant. La boutique publique
+        utilise `/checkout/sessions`.
+      x-timeout-ms: 15000
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentRequest'
+      responses:
+        '201':
+          description: Paiement traité (AUTORISEE, REFUSEE, ou EN_ATTENTE d'OTP)
+          headers:
+            X-Transaction-Id:
+              $ref: '#/components/headers/XTransactionId'
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '202':
+          description: Pas de réponse définitive à temps ; interroger le statut
+          headers:
+            X-Transaction-Id:
+              $ref: '#/components/headers/XTransactionId'
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    get:
+      tags: [payments]
+      operationId: listPayments
+      summary: Transactions du commerçant (espace commerçant)
+      description: |
+        Liste paginée et filtrable, triée par date décroissante. Rôles : MERCHANT (ses transactions ; `merchantId`
+        ignoré), ADMIN et AGENT (toutes, ou celles de `merchantId`).
+      x-timeout-ms: 15000
+      parameters:
+        - name: merchantId
+          in: query
+          required: false
+          description: Filtre facultatif pour ADMIN et AGENT ; ignoré pour MERCHANT (déduit du JWT)
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/TransactionStatus'
+        - name: from
+          in: query
+          required: false
+          description: Début (inclus), ISO 8601 UTC
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: Fin (exclue), ISO 8601 UTC
+          schema:
+            type: string
+            format: date-time
+        - name: minAmount
+          in: query
+          required: false
+          description: Montant minimal (inclus), en centimes
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - name: maxAmount
+          in: query
+          required: false
+          description: Montant maximal (inclus), en centimes
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+      responses:
+        '200':
+          description: Page de paiements
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/acquirer/payments/{transactionId}:
+    get:
+      tags: [payments]
+      operationId: getPayment
+      summary: Statut d'un paiement (écran « en attente »)
+      description: |
+        Si le paiement est EN_ATTENTE depuis un timeout (`ISSUER_TIMEOUT`), A interroge le journal du switch
+        avant de répondre ; tant qu'aucune décision n'est connue (ou si le switch ne répond pas), le statut
+        reste EN_ATTENTE. La réponse contient `statusHistory` (détail de l'espace commerçant). Rôles : MERCHANT
+        (ses paiements, sinon 403), ADMIN ou AGENT.
+      x-timeout-ms: 15000
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+      responses:
+        '200':
+          description: Paiement
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/acquirer/payments/{transactionId}/otp:
+    post:
+      tags: [payments]
+      operationId: submitPaymentOtp
+      summary: Saisir l'OTP reçu par SMS (paiement en ligne)
+      description: |
+        Transmis au switch puis à l'émetteur. OTP faux : EN_ATTENTE avec `otpAttemptsLeft` ; 3e échec ou
+        OTP expiré (5 min) : REFUSEE / `OTP_INVALIDE`. Idempotent une fois la décision prise (état courant
+        renvoyé, switch non rappelé). Paiement EN_ATTENTE sans OTP demandé : 409 `OTP_NON_ATTENDU`.
+        Pas de réponse du switch dans les 10 s : `EN_ATTENTE` / `ISSUER_TIMEOUT` (interroger le statut).
+        Switch injoignable (demande non transmise) : 503 `BANQUE_INDISPONIBLE`, l'OTP peut être ressaisi.
+        Rôle : MERCHANT (propriétaire du paiement).
+      x-timeout-ms: 15000
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OtpSubmission'
+      responses:
+        '200':
+          description: Paiement après OTP
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/acquirer/payments/{transactionId}/cancel:
+    post:
+      tags: [payments]
+      operationId: cancelPayment
+      summary: Annuler un paiement autorisé non capturé
+      description: |
+        AUTORISEE → ANNULEE (la provision du porteur est libérée). Idempotent : un paiement déjà ANNULEE est
+        renvoyé tel quel. Autre statut : 409 `TRANSITION_INTERDITE`. Switch ou émetteur indisponible : 503
+        `BANQUE_INDISPONIBLE`, le paiement reste AUTORISEE. Rôle MERCHANT (propriétaire du paiement).
+      x-timeout-ms: 15000
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+      responses:
+        '200':
+          description: Paiement annulé (ou déjà annulé)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/acquirer/payments/{transactionId}/capture:
+    post:
+      tags: [payments]
+      operationId: capturePayment
+      summary: Capturer un paiement autorisé
+      description: |
+        AUTORISEE → CAPTUREE. Montant ≤ montant autorisé (par défaut : la totalité), sinon 422
+        `MONTANT_SUPERIEUR_AUTORISE` ; le reliquat de la provision est libéré chez l'émetteur. Idempotent : un
+        paiement déjà capturé du même montant est renvoyé tel quel, un autre montant donne 409
+        `IDEMPOTENCY_CONFLICT`. Switch ou émetteur indisponible : 503 `BANQUE_INDISPONIBLE`, le paiement reste
+        AUTORISEE et la capture peut être redemandée. Rôle MERCHANT (propriétaire du paiement).
+      x-timeout-ms: 15000
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureRequest'
+      responses:
+        '200':
+          description: Paiement capturé
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/acquirer/payments/{transactionId}/refunds:
+    post:
+      tags: [refunds]
+      operationId: refundPayment
+      summary: Rembourser tout ou partie d'un paiement capturé
+      description: |
+        `refundId` (UUID généré par le front) est la clé d'idempotence (`Idempotency-Key`) : le même
+        remboursement renvoyé produit un seul crédit et la même réponse (`Idempotent-Replayed: true`) ; le même
+        `refundId` avec un autre montant ou un autre paiement : 409 `IDEMPOTENCY_CONFLICT`. Paiement CAPTUREE
+        (ou REMBOURSEE), sinon 409 `TRANSITION_INTERDITE`. Somme des remboursements ≤ montant capturé, sinon 422
+        `REMBOURSEMENT_EXCESSIF` (contrôlé sous verrou chez l'émetteur). Remboursement total : REMBOURSEE.
+        Switch ou émetteur indisponible : 503 `BANQUE_INDISPONIBLE`, à redemander avec le même `refundId`.
+        Rôle MERCHANT (propriétaire du paiement).
+      x-timeout-ms: 15000
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+        - $ref: '#/components/parameters/IdempotencyKeyRequired'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundRequest'
+      responses:
+        '201':
+          description: Remboursement effectué (ou rejoué)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refund'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    get:
+      tags: [refunds]
+      operationId: listRefunds
+      summary: Remboursements d'un paiement
+      description: "Rôles : MERCHANT (ses paiements, sinon 403) ou ADMIN."
+      x-timeout-ms: 15000
+      parameters:
+        - $ref: '#/components/parameters/TransactionIdPath'
+      responses:
+        '200':
+          description: Remboursements, du plus ancien au plus récent
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Refund'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/acquirer/merchants:
+    post:
+      tags: [merchants]
+      operationId: createMerchant
+      summary: Créer un commerçant lié à un utilisateur MERCHANT
+      description: |
+        Un utilisateur n'a qu'un commerçant : second essai → 409 `COMMERCANT_EXISTANT`. `merchantId` est
+        attribué par A (`M-` + 10 caractères). Rôle : ADMIN.
+      x-timeout-ms: 15000
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MerchantRequest'
+      responses:
+        '201':
+          description: Commerçant créé
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Merchant'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /api/acquirer/merchants/me:
+    get:
+      tags: [merchants]
+      operationId: getMyMerchant
+      summary: Commerçant de l'utilisateur connecté
+      description: "Rôle : MERCHANT."
+      x-timeout-ms: 15000
+      responses:
+        '200':
+          description: Commerçant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Merchant'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/acquirer/statements/daily:
+    get:
+      tags: [statements]
+      operationId: getDailyStatement
+      summary: Relevé journalier du commerçant
+      description: |
+        Paiements créés pendant la journée UTC `date` : nombre et montant par statut (les 6 statuts, même à
+        zéro). `refundedAmount` = remboursements effectués ce jour-là (y compris sur des paiements plus anciens) ;
+        `netAmount` = montant capturé des paiements du jour − `refundedAmount`. `Accept: text/csv` renvoie
+        l'export CSV d'une ligne par paiement du jour, séparateur `;`, en-tête
+        `transactionId;createdAt;status;amount;refundedAmount;maskedPan` (montants en centimes).
+        Rôle MERCHANT (son commerçant ; `merchantId` ignoré) ou ADMIN (`merchantId` obligatoire, sinon 400).
+      x-timeout-ms: 15000
+      parameters:
+        - name: date
+          in: query
+          required: true
+          description: Journée UTC (AAAA-MM-JJ)
+          schema:
+            type: string
+            format: date
+        - name: merchantId
+          in: query
+          required: false
+          description: Obligatoire pour ADMIN ; ignoré pour MERCHANT
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Relevé
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DailyStatement'
+            text/csv:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/acquirer/checkout/sessions:
+    post:
+      tags: [checkout]
+      operationId: createCheckoutSession
+      summary: Ouvrir une session de paiement (boutique)
+      description: |
+        Appelée par la boutique à l'ouverture de la page de paiement, avec la **clé publiable** du commerçant
+        (`X-Merchant-Key`, visible dans `GET /merchants/me`) ou le JWT MERCHANT. A fige le commerçant, le
+        montant et la référence de commande, génère le `transactionId` et un `checkoutToken` aléatoire
+        (renvoyé **une seule fois**, stocké haché). La page de paiement n'utilise ensuite que ce jeton : aucun
+        JWT commerçant dans le navigateur du client. Session valable 15 min. Route publique limitée par IP
+        (gateway).
+      security:
+        - merchantKey: []
+        - bearerAuth: []
+      x-timeout-ms: 15000
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutSessionRequest'
+      responses:
+        '201':
+          description: Session ouverte
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckoutSession'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/acquirer/checkout/sessions/{sessionId}:
+    get:
+      tags: [checkout]
+      operationId: getCheckoutSession
+      summary: Consulter la session et le paiement associé (écran « en attente »)
+      description: |
+        Authentifiée par `X-Checkout-Token`. `payment` est présent dès que le client a payé ; s'il est EN_ATTENTE
+        après un timeout, A interroge le journal du switch comme pour `GET /payments/{transactionId}`.
+        Consultable jusqu'à 24 h après l'ouverture.
+      security:
+        - checkoutToken: []
+      x-timeout-ms: 15000
+      parameters:
+        - $ref: '#/components/parameters/SessionIdPath'
+      responses:
+        '200':
+          description: Session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckoutSession'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/acquirer/checkout/sessions/{sessionId}/pay:
+    post:
+      tags: [checkout]
+      operationId: payCheckoutSession
+      summary: Payer la session par carte
+      description: |
+        Authentifiée par `X-Checkout-Token`. Crée le paiement ECOMMERCE de la session avec son `transactionId`,
+        son montant et son commerçant (non modifiables) : mêmes réponses que `POST /payments` (201, 202,
+        OTP exigé). Idempotent sans en-tête : un double clic avec la même carte rejoue la même réponse
+        (`Idempotent-Replayed: true`) ; une autre carte → 409 `IDEMPOTENCY_CONFLICT`. Session expirée → 410
+        `SESSION_EXPIREE`.
+      security:
+        - checkoutToken: []
+      x-timeout-ms: 15000
+      parameters:
+        - $ref: '#/components/parameters/SessionIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutPayRequest'
+      responses:
+        '201':
+          description: Paiement traité (AUTORISEE, REFUSEE, ou EN_ATTENTE d'OTP)
+          headers:
+            X-Transaction-Id:
+              $ref: '#/components/headers/XTransactionId'
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '202':
+          description: Pas de réponse définitive à temps ; interroger la session
+          headers:
+            X-Transaction-Id:
+              $ref: '#/components/headers/XTransactionId'
+            Idempotent-Replayed:
+              $ref: '#/components/headers/IdempotentReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '422':
+          $ref: '#/components/responses/Unprocessable'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/acquirer/checkout/sessions/{sessionId}/otp:
+    post:
+      tags: [checkout]
+      operationId: submitCheckoutOtp
+      summary: Envoyer l'OTP du paiement de la session
+      description: Authentifiée par `X-Checkout-Token`. Mêmes réponses que `POST /payments/{transactionId}/otp`.
+      security:
+        - checkoutToken: []
+      x-timeout-ms: 15000
+      parameters:
+        - $ref: '#/components/parameters/SessionIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OtpSubmission'
+      responses:
+        '200':
+          description: Décision après OTP (AUTORISEE, REFUSEE, ou EN_ATTENTE avec un essai de moins)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT RS256 émis par user-service (POST /api/auth/login).
+    merchantKey:
+      type: apiKey
+      in: header
+      name: X-Merchant-Key
+      description: Clé publiable du commerçant (`pk_...`), publique par nature ; n'ouvre que des sessions de paiement.
+    checkoutToken:
+      type: apiKey
+      in: header
+      name: X-Checkout-Token
+      description: Jeton de la session de paiement, renvoyé une seule fois à sa création.
+
+  parameters:
+    IdempotencyKeyRequired:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: UUID ; égal au `transactionId` (paiement) ou au `refundId` (remboursement) du corps, sinon 400.
+      schema:
+        type: string
+        format: uuid
+    SessionIdPath:
+      name: sessionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TransactionIdPath:
+      name: transactionId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Page:
+      name: page
+      in: query
+      required: false
+      schema:
+        type: integer
+        format: int32
+        minimum: 0
+        default: 0
+    Size:
+      name: size
+      in: query
+      required: false
+      schema:
+        type: integer
+        format: int32
+        minimum: 1
+        maximum: 100
+        default: 20
+
+  headers:
+    XTransactionId:
+      description: transactionId du paiement (à reporter dans un signalement d'incident)
+      schema:
+        type: string
+        format: uuid
+    IdempotentReplayed:
+      description: Présent et vrai quand la réponse est la réponse stockée d'une requête déjà traitée
+      schema:
+        type: boolean
+
+  responses:
+    BadRequest:
+      description: Requête invalide (`VALIDATION_ERROR`, `MALFORMED_REQUEST`, ex. montant décimal)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: |
+        JWT absent ou invalide (`UNAUTHENTICATED`) ; clé publiable inconnue (`CLE_MARCHAND_INVALIDE`) ; jeton de
+        session absent ou faux (`JETON_SESSION_INVALIDE`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: Rôle insuffisant ou ressource d'un autre commerçant (`FORBIDDEN_OPERATION`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Paiement, commerçant ou session inconnu (`TRANSACTION_INCONNUE`, `COMMERCANT_INCONNU`, `SESSION_INCONNUE`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: "`TRANSITION_INTERDITE`, `IDEMPOTENCY_CONFLICT`, `OTP_NON_ATTENDU`, `COMMERCANT_EXISTANT`"
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unprocessable:
+      description: Règle métier violée (`CARTE_INVALIDE` (Luhn), `BIN_INCONNU`, `MONTANT_SUPERIEUR_AUTORISE`, `REMBOURSEMENT_EXCESSIF`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Gone:
+      description: Session de paiement expirée avant le paiement (`SESSION_EXPIREE`) ; en ouvrir une nouvelle
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    TooManyRequests:
+      description: Limite de débit atteinte (`RATE_LIMITED`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unavailable:
+      description: Switch ou émetteur indisponible pour une opération hors paiement (`BANQUE_INDISPONIBLE`) ; réessayer plus tard
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    # ---- Types communs à toutes les specs CARTATI (garder identiques) ----
+    Amount:
+      type: integer
+      format: int64
+      minimum: 1
+      description: Montant en centimes (1250 = 12,50 MAD). Jamais de décimales.
+      example: 1250
+    Currency:
+      type: string
+      enum: [MAD]
+      default: MAD
+      description: Devise ISO 4217 (unique pour l'instant)
+    TransactionId:
+      type: string
+      format: uuid
+      description: Identifiant de bout en bout généré par l'acquéreur (A)
+      example: 3f2a9c1e-7b4d-4e8a-9c21-5d6e7f809a1b
+    TransactionStatus:
+      type: string
+      enum: [EN_ATTENTE, AUTORISEE, REFUSEE, ANNULEE, CAPTUREE, REMBOURSEE]
+      description: |
+        EN_ATTENTE → AUTORISEE | REFUSEE | ANNULEE ; AUTORISEE → CAPTUREE | ANNULEE ; CAPTUREE → REMBOURSEE.
+    RefusalCode:
+      type: string
+      enum: [SOLDE_INSUFFISANT, CARTE_BLOQUEE, CARTE_EXPIREE, PLAFOND_DEPASSE, OTP_INVALIDE, FRAUDE_SUSPECTEE, BANQUE_INDISPONIBLE]
+      description: Présent si et seulement si `status` vaut REFUSEE
+    PendingReason:
+      type: string
+      enum: [OTP_REQUIRED, ISSUER_TIMEOUT]
+      description: |
+        Pourquoi la transaction est EN_ATTENTE : OTP_REQUIRED (le porteur doit saisir l'OTP) ou
+        ISSUER_TIMEOUT (pas de réponse à temps ; un reversal est en cours, jamais AUTORISEE par défaut).
+    Channel:
+      type: string
+      enum: [ECOMMERCE, POS, WALLET]
+      description: ECOMMERCE (boutique en ligne, OTP exigé), POS (terminal), WALLET (QR du portefeuille mobile)
+    MaskedPan:
+      type: string
+      pattern: '^[0-9]{6}\*{3,9}[0-9]{4}$'
+      example: '411111******1111'
+    Pan:
+      type: string
+      pattern: '^[0-9]{13,19}$'
+      description: Numéro de carte complet. Ne transite qu'entre A, B et C (réseau interne). Jamais journalisé.
+      example: '4111111111111111'
+    CardData:
+      type: object
+      required: [pan, expiryMonth, expiryYear]
+      properties:
+        pan:
+          $ref: '#/components/schemas/Pan'
+        expiryMonth:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 12
+        expiryYear:
+          type: integer
+          format: int32
+          minimum: 2000
+          maximum: 2099
+        cvv:
+          type: string
+          pattern: '^[0-9]{3,4}$'
+          description: Obligatoire en ECOMMERCE et POS. Jamais stocké ni journalisé.
+    Problem:
+      type: object
+      description: Erreur RFC 7807 (application/problem+json)
+      required: [status, code]
+      properties:
+        type:
+          type: string
+          example: 'urn:cartati:error:VALIDATION_ERROR'
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          description: Code stable sur lequel s'appuient les autres équipes et le front
+          example: VALIDATION_ERROR
+        timestamp:
+          type: string
+          format: date-time
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        field:
+          type: string
+          description: Champ illisible (MALFORMED_REQUEST)
+        errors:
+          type: object
+          additionalProperties:
+            type: string
+          description: Erreurs de validation par champ (VALIDATION_ERROR)
+
+    # ---- Types propres à l'acquéreur ----
+    WalletData:
+      type: object
+      required: [token, cryptogram, atc]
+      description: Contenu du QR code du portefeuille mobile, lu par le terminal
+      properties:
+        token:
+          type: string
+          pattern: '^[0-9]{16}$'
+        cryptogram:
+          type: string
+          minLength: 16
+          maxLength: 128
+        atc:
+          type: integer
+          format: int64
+          minimum: 1
+    PaymentRequest:
+      type: object
+      required: [transactionId, merchantId, amount, channel]
+      description: Exactement un de `card` (ECOMMERCE, POS) ou `wallet` (WALLET) est présent.
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        merchantId:
+          type: string
+          maxLength: 64
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        channel:
+          $ref: '#/components/schemas/Channel'
+        card:
+          $ref: '#/components/schemas/CardData'
+        wallet:
+          $ref: '#/components/schemas/WalletData'
+        orderReference:
+          type: string
+          maxLength: 64
+          description: Référence de commande de la boutique
+    Payment:
+      type: object
+      required: [transactionId, merchantId, amount, currency, channel, status, createdAt, updatedAt]
+      properties:
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        merchantId:
+          type: string
+        orderReference:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        channel:
+          $ref: '#/components/schemas/Channel'
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        refusalCode:
+          $ref: '#/components/schemas/RefusalCode'
+        pendingReason:
+          $ref: '#/components/schemas/PendingReason'
+        authorizationCode:
+          type: string
+        maskedPan:
+          $ref: '#/components/schemas/MaskedPan'
+        otpExpiresAt:
+          type: string
+          format: date-time
+        otpAttemptsLeft:
+          type: integer
+          format: int32
+        capturedAmount:
+          type: integer
+          format: int64
+          minimum: 0
+        refundedAmount:
+          type: integer
+          format: int64
+          minimum: 0
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        statusHistory:
+          type: array
+          description: Historique des statuts, du plus ancien au plus récent (détail seulement, absent des listes)
+          items:
+            $ref: '#/components/schemas/StatusChange'
+    PaymentPage:
+      type: object
+      required: [content, page, size, totalElements, totalPages]
+      properties:
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/Payment'
+        page:
+          type: integer
+          format: int32
+        size:
+          type: integer
+          format: int32
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+    OtpSubmission:
+      type: object
+      required: [otp]
+      properties:
+        otp:
+          type: string
+          pattern: '^[0-9]{6}$'
+          description: Jamais journalisé
+    CaptureRequest:
+      type: object
+      properties:
+        amount:
+          $ref: '#/components/schemas/Amount'
+    RefundRequest:
+      type: object
+      required: [refundId, amount]
+      properties:
+        refundId:
+          type: string
+          format: uuid
+          description: Généré par le front ; égal à l'en-tête Idempotency-Key
+        amount:
+          $ref: '#/components/schemas/Amount'
+        reason:
+          type: string
+          maxLength: 255
+    Refund:
+      type: object
+      required: [refundId, transactionId, amount, refundedTotal, paymentStatus, createdAt]
+      properties:
+        refundId:
+          type: string
+          format: uuid
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        amount:
+          $ref: '#/components/schemas/Amount'
+        refundedTotal:
+          type: integer
+          format: int64
+          minimum: 0
+        paymentStatus:
+          $ref: '#/components/schemas/TransactionStatus'
+        reason:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+    MerchantRequest:
+      type: object
+      required: [userId, name, country]
+      properties:
+        userId:
+          type: string
+          format: uuid
+          description: Identifiant (UUID, claim `sub` du JWT) d'un utilisateur de rôle MERCHANT dans user-service
+        name:
+          type: string
+          maxLength: 120
+        country:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        categoryCode:
+          type: string
+          pattern: '^[0-9]{4}$'
+          description: Code catégorie commerçant (MCC)
+    Merchant:
+      type: object
+      required: [merchantId, userId, name, country, createdAt]
+      properties:
+        merchantId:
+          type: string
+        userId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        country:
+          type: string
+        categoryCode:
+          type: string
+        publishableKey:
+          type: string
+          description: Clé publiable (`pk_...`) pour ouvrir des sessions de paiement depuis la boutique
+        createdAt:
+          type: string
+          format: date-time
+    StatusTotal:
+      type: object
+      required: [status, count, amount]
+      properties:
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        count:
+          type: integer
+          format: int64
+          minimum: 0
+        amount:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Somme en centimes
+    DailyStatement:
+      type: object
+      required: [merchantId, date, currency, totals, refundedAmount, netAmount, generatedAt]
+      properties:
+        merchantId:
+          type: string
+        date:
+          type: string
+          format: date
+        currency:
+          $ref: '#/components/schemas/Currency'
+        totals:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusTotal'
+        refundedAmount:
+          type: integer
+          format: int64
+          minimum: 0
+        netAmount:
+          type: integer
+          format: int64
+          description: Capturé − remboursé, en centimes (peut être négatif)
+        generatedAt:
+          type: string
+          format: date-time
+    StatusChange:
+      type: object
+      required: [status, at]
+      description: Une entrée de l'historique des statuts d'un paiement
+      properties:
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        refusalCode:
+          $ref: '#/components/schemas/RefusalCode'
+        pendingReason:
+          $ref: '#/components/schemas/PendingReason'
+        at:
+          type: string
+          format: date-time
+    CheckoutSessionRequest:
+      type: object
+      required: [amount]
+      properties:
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        orderReference:
+          type: string
+          maxLength: 64
+          description: Référence de commande de la boutique
+    CheckoutSession:
+      type: object
+      required: [sessionId, transactionId, merchantId, merchantName, amount, currency, expiresAt, createdAt]
+      properties:
+        sessionId:
+          type: string
+          format: uuid
+        transactionId:
+          $ref: '#/components/schemas/TransactionId'
+        merchantId:
+          type: string
+        merchantName:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        orderReference:
+          type: string
+        checkoutToken:
+          type: string
+          description: Présent **uniquement** dans la réponse de création ; à envoyer dans `X-Checkout-Token`
+        expiresAt:
+          type: string
+          format: date-time
+          description: Fin de validité pour payer (15 min)
+        createdAt:
+          type: string
+          format: date-time
+        payment:
+          $ref: '#/components/schemas/Payment'
+    CheckoutPayRequest:
+      type: object
+      required: [card]
+      properties:
+        card:
+          $ref: '#/components/schemas/CardData'

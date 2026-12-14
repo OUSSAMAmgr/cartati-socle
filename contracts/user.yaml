@@ -1,0 +1,607 @@
+openapi: 3.0.3
+info:
+  title: CARTATI User API (socle, authentification et utilisateurs)
+  version: 2.0.0
+  description: |
+    Identité de tous les acteurs : back-office (ADMIN, AGENT), commerçants (MERCHANT), porteurs (CLIENT),
+    testeur de résilience (RESILIENCE_TESTER, mode panne du switch) et services (rôle SERVICE, jeton client credentials).
+
+    **Jetons** : access token JWT RS256 (15 min), à envoyer en `Authorization: Bearer` ; refresh token opaque à
+    usage unique (8 h). Le front garde l'access token en mémoire ; l'app mobile garde le refresh token dans le
+    stockage sécurisé. Les autres services vérifient les JWT avec `/.well-known/jwks.json`.
+
+    **Première connexion** : un utilisateur créé par le back-office reçoit un mot de passe provisoire.
+    `login` renvoie alors `passwordChangeRequired: true` et un access token **sans rôle**, qui n'ouvre que
+    `POST /api/auth/change-password` (tout autre appel : 403 `PASSWORD_CHANGE_REQUIRED`). Après le changement,
+    `POST /api/auth/refresh` donne un jeton avec rôle.
+
+    **Blocage** : 5 échecs de connexion consécutifs bloquent le compte (403 `ACCOUNT_BLOCKED`) ; seul un ADMIN
+    le débloque (hors API publique).
+
+    Erreurs : `application/problem+json` (RFC 7807) avec un `code` stable. Dates en ISO 8601 UTC.
+  contact:
+    name: Cellule DevOps (socle)
+servers:
+  - url: http://localhost:8080
+    description: gateway
+  - url: http://localhost:8081
+    description: user-service en direct (réseau interne)
+security:
+  - bearerAuth: []
+tags:
+  - name: auth
+    description: Connexion, rafraîchissement, déconnexion, changement de mot de passe, jetons de service
+  - name: users
+    description: Gestion des utilisateurs par le back-office et profil de l'utilisateur connecté
+  - name: jwks
+    description: Clés publiques de vérification des JWT
+
+paths:
+  /api/auth/login:
+    post:
+      tags: [auth]
+      summary: Se connecter (numéro de téléphone et mot de passe)
+      operationId: login
+      security: []
+      description: Public. Renvoie un access token JWT et un refresh token.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Connecté
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Identifiants invalides (`INVALID_CREDENTIALS`) ; un échec de plus est compté
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Compte bloqué (`ACCOUNT_BLOCKED`), par exemple après 5 échecs consécutifs
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+  /api/auth/refresh:
+    post:
+      tags: [auth]
+      summary: Échanger un refresh token (usage unique) contre une nouvelle paire de jetons
+      operationId: refresh
+      security: []
+      description: Public. L'ancien refresh token est révoqué ; le rejouer renvoie 401 `INVALID_REFRESH_TOKEN`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '200':
+          description: Nouvelle paire de jetons
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Refresh token inconnu, expiré ou déjà utilisé (`INVALID_REFRESH_TOKEN`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Compte bloqué entre-temps (`ACCOUNT_BLOCKED`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/auth/logout:
+    post:
+      tags: [auth]
+      summary: Se déconnecter (révoque le refresh token)
+      operationId: logout
+      security: []
+      description: Public et idempotent ; un refresh token inconnu est ignoré.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshTokenRequest'
+      responses:
+        '204':
+          description: Déconnecté
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /api/auth/change-password:
+    post:
+      tags: [auth]
+      summary: Changer son mot de passe (obligatoire à la première connexion)
+      operationId: changePassword
+      description: |
+        Tout utilisateur connecté, y compris avec le jeton sans rôle d'un mot de passe provisoire. Le mot de passe
+        actuel est revérifié. Ensuite, `POST /api/auth/refresh` donne un jeton avec rôle.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChangePasswordRequest'
+      responses:
+        '204':
+          description: Mot de passe changé
+        '400':
+          description: |
+            `VALIDATION_ERROR` (règles de complexité) ou `INVALID_PASSWORD_CHANGE` (mot de passe actuel faux,
+            nouveau identique à l'ancien)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /api/auth/token:
+    post:
+      tags: [auth]
+      summary: Jeton de service (OAuth 2.0 client credentials) pour les appels entre services
+      operationId: serviceToken
+      security: []
+      description: Réservé aux services (`ServiceTokenProvider` de cartati-commons), jamais appelé par un navigateur.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ServiceTokenRequest'
+      responses:
+        '200':
+          description: Jeton de service (rôle SERVICE, 5 min)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceTokenResponse'
+        '400':
+          description: '`UNSUPPORTED_GRANT_TYPE` (seul `client_credentials` est accepté)'
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Client inconnu ou secret faux (`INVALID_CLIENT`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/users:
+    post:
+      tags: [users]
+      summary: Créer un utilisateur (mot de passe provisoire généré par le serveur)
+      operationId: createUser
+      description: |
+        Rôles : ADMIN (tous les rôles), AGENT (seulement des CLIENT ; sinon 403). Le mot de passe provisoire n'est
+        renvoyé qu'ici, une seule fois.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '201':
+          description: Créé
+          headers:
+            Location:
+              description: URL de l'utilisateur
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatedUserResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Téléphone, e-mail ou identifiant national déjà utilisé (`USER_ALREADY_EXISTS`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    get:
+      tags: [users]
+      summary: Lister les utilisateurs (paginé, du plus récent au plus ancien)
+      operationId: listUsers
+      description: 'Rôle : ADMIN.'
+      parameters:
+        - name: page
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 0
+            default: 0
+        - name: size
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: sort
+          in: query
+          description: 'Tri Spring Data, ex. `createdAt,desc` (défaut)'
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Page d'utilisateurs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/users/me:
+    get:
+      tags: [users]
+      summary: Consulter son propre profil
+      operationId: getMe
+      description: Tout utilisateur connecté avec un rôle.
+      responses:
+        '200':
+          description: Profil
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /api/users/{id}:
+    get:
+      tags: [users]
+      summary: Consulter un utilisateur
+      operationId: getUser
+      description: 'Rôles : ADMIN, AGENT.'
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: Utilisateur
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /api/users/{id}/block:
+    patch:
+      tags: [users]
+      summary: Bloquer un utilisateur
+      operationId: blockUser
+      description: |
+        Rôle : ADMIN. Révoque ses refresh tokens (ses sessions s'arrêtent au plus tard à l'expiration de l'access
+        token en cours). Un ADMIN ne peut pas se bloquer lui-même (403 `FORBIDDEN_OPERATION`).
+      parameters:
+        - $ref: '#/components/parameters/UserId'
+      responses:
+        '200':
+          description: Utilisateur bloqué
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /.well-known/jwks.json:
+    get:
+      tags: [jwks]
+      summary: Clés publiques de vérification des JWT (JWKS, RFC 7517)
+      operationId: jwks
+      security: []
+      responses:
+        '200':
+          description: Jeu de clés
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JwkSet'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT RS256 émis par user-service (utilisateur ou service).
+
+  parameters:
+    UserId:
+      name: id
+      in: path
+      required: true
+      description: Identifiant de l'utilisateur (UUID)
+      schema:
+        type: string
+        format: uuid
+
+  responses:
+    BadRequest:
+      description: Requête invalide (`VALIDATION_ERROR`, `MALFORMED_REQUEST`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: JWT absent, invalide ou expiré (`UNAUTHENTICATED`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Forbidden:
+      description: |
+        Rôle insuffisant (`FORBIDDEN_OPERATION`) ou mot de passe provisoire à changer (`PASSWORD_CHANGE_REQUIRED`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: Utilisateur inconnu (`USER_NOT_FOUND`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    TooManyRequests:
+      description: Trop de requêtes depuis cette adresse (`RATE_LIMITED`, limite de la gateway)
+      headers:
+        Retry-After:
+          description: Secondes avant de réessayer
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    Role:
+      type: string
+      enum: [ADMIN, AGENT, CLIENT, MERCHANT, RESILIENCE_TESTER]
+    PhoneNumber:
+      type: string
+      pattern: '^0[5-7][0-9]{8}$'
+      example: '0612345678'
+    LoginRequest:
+      type: object
+      required: [phoneNumber, password]
+      properties:
+        phoneNumber:
+          type: string
+        password:
+          type: string
+          format: password
+    LoginResponse:
+      type: object
+      required: [userId, role, passwordChangeRequired, accessToken, refreshToken, tokenType, expiresIn]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        role:
+          $ref: '#/components/schemas/Role'
+        passwordChangeRequired:
+          type: boolean
+        accessToken:
+          type: string
+          description: JWT RS256 (15 min) ; sans rôle tant que `passwordChangeRequired` est vrai
+        refreshToken:
+          type: string
+          description: Opaque, usage unique (8 h)
+        tokenType:
+          type: string
+          example: Bearer
+        expiresIn:
+          type: integer
+          format: int64
+          description: Durée de vie de l'access token, en secondes
+    RefreshTokenRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+          maxLength: 100
+    ChangePasswordRequest:
+      type: object
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword:
+          type: string
+          format: password
+        newPassword:
+          type: string
+          format: password
+          minLength: 10
+          maxLength: 64
+          pattern: '^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).+$'
+          description: 10 à 64 caractères, au moins une minuscule, une majuscule et un chiffre
+    ServiceTokenRequest:
+      type: object
+      required: [grant_type, client_id, client_secret]
+      properties:
+        grant_type:
+          type: string
+          enum: [client_credentials]
+        client_id:
+          type: string
+        client_secret:
+          type: string
+          format: password
+    ServiceTokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          example: Bearer
+        expires_in:
+          type: integer
+          format: int64
+    CreateUserRequest:
+      type: object
+      required: [phoneNumber, firstName, lastName, nationalId, role]
+      properties:
+        phoneNumber:
+          $ref: '#/components/schemas/PhoneNumber'
+        firstName:
+          type: string
+          maxLength: 100
+        lastName:
+          type: string
+          maxLength: 100
+        email:
+          type: string
+          format: email
+          maxLength: 150
+        nationalId:
+          type: string
+          maxLength: 20
+        role:
+          $ref: '#/components/schemas/Role'
+    UserResponse:
+      type: object
+      required: [id, phoneNumber, firstName, lastName, role, status, mustChangePassword, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        phoneNumber:
+          type: string
+        firstName:
+          type: string
+        lastName:
+          type: string
+        email:
+          type: string
+          nullable: true
+        role:
+          $ref: '#/components/schemas/Role'
+        status:
+          type: string
+          enum: [ACTIVE, BLOCKED]
+        mustChangePassword:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+    CreatedUserResponse:
+      type: object
+      required: [user, temporaryPassword]
+      properties:
+        user:
+          $ref: '#/components/schemas/UserResponse'
+        temporaryPassword:
+          type: string
+          description: Mot de passe provisoire, renvoyé une seule fois, à transmettre à l'utilisateur
+    PageMetadata:
+      type: object
+      required: [size, number, totalElements, totalPages]
+      properties:
+        size:
+          type: integer
+          format: int64
+        number:
+          type: integer
+          format: int64
+          description: Numéro de page (à partir de 0)
+        totalElements:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int64
+    UserPage:
+      type: object
+      required: [content, page]
+      properties:
+        content:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserResponse'
+        page:
+          $ref: '#/components/schemas/PageMetadata'
+    JwkSet:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+            description: Clé publique RSA (kty, kid, use, alg, n, e)
+    Problem:
+      type: object
+      description: Erreur RFC 7807 (application/problem+json)
+      required: [status, code]
+      properties:
+        type:
+          type: string
+          example: 'urn:cartati:error:VALIDATION_ERROR'
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+          description: Code stable sur lequel s'appuient les autres équipes et le front
+          example: VALIDATION_ERROR
+        timestamp:
+          type: string
+          format: date-time
+        field:
+          type: string
+          description: Champ illisible (MALFORMED_REQUEST)
+        errors:
+          type: object
+          additionalProperties:
+            type: string
+          description: Erreurs de validation par champ (VALIDATION_ERROR)
