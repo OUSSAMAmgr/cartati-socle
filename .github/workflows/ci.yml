@@ -93,7 +93,7 @@ jobs:
           server-id: github
           server-username: GITHUB_ACTOR
           server-password: GITHUB_TOKEN
-      # -am : publie aussi le pom parent (com.cardflow:Bankati), dont commons hérite
+      # -am : publie aussi le pom parent (com.cardflow:cartati-socle, en minuscules : GitHub Packages refuse un nom avec majuscule, 422), dont commons hérite
       - name: mvn deploy
         run: >-
           mvn -B -ntp deploy -pl cartati-commons -am -DskipTests

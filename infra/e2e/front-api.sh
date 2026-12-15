@@ -57,7 +57,7 @@ TOKEN="" http OPTIONS /api/issuer/cardholders/me "" "Origin: http://site-pirate.
 check "preflight d'une origine inconnue refusé" 403 "$HTTP_STATUS"
 TOKEN="$CLIENT_TOKEN" http GET /api/issuer/cardholders/me "" "Origin: $APP_ORIGIN"
 TRACE_ID="$(header X-Trace-Id)"
-if printf '%s' "$TRACE_ID" | grep -qE '^[0-9a-f]{32}$'; then pass "X-Trace-Id dans la réponse ($TRACE_ID)"
+if grep -qE '^[0-9a-f]{32}$' <<< "$TRACE_ID"; then pass "X-Trace-Id dans la réponse ($TRACE_ID)"
 else fail "X-Trace-Id absent ou invalide : « $TRACE_ID »"; fi
 case "$(header Access-Control-Expose-Headers)" in
   *X-Trace-Id*) pass "X-Trace-Id lisible par le navigateur (Access-Control-Expose-Headers)" ;;
