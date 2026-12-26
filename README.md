@@ -312,3 +312,4 @@ Vérifier les workflows avant un push :
 ## Workflow Git
 `main` (fin de sprint, tag `sprint-N`) · `develop` (intégration) · une fonctionnalité = une branche
 `feature/CFL-<n>-<slug>` = un commit `CFL-<n> <description>`, fusionnée en `--no-ff` dans `develop`.
+__
